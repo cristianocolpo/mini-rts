@@ -18,6 +18,7 @@ extension Renderer {
         if key == "m" {
             mapEditorEnabled.toggle()
             pendingCommand = -1
+            clearBuildPreview()
             unitSummary?.needsDisplay = true
             minimap?.needsDisplay = true
             worldLabels?.needsDisplay = true
@@ -98,6 +99,7 @@ extension Renderer {
         guard size.width > 0, size.height > 0 else {
             return
         }
+        updateBuildPreview(at: point, in: size)
         if isNetworkClient {
             networkClick(at: point, in: size, toggle: toggle)
             return
@@ -105,6 +107,7 @@ extension Renderer {
         let ray = makeRay(from: point, in: size)
         if keys.contains("a"), hasSelectedUnits() {
             pendingCommand = -1
+            clearBuildPreview()
             if let enemy = hitUnit(origin: ray.origin, direction: ray.direction, enemy: true) {
                 setGroupPath(to: units[enemy].position, attackMove: true, attackTarget: enemy)
             } else if let target = rayHitsPlane(origin: ray.origin, direction: ray.direction) {
@@ -114,16 +117,25 @@ extension Renderer {
         }
         if hasSelectedUnits(), let enemy = hitUnit(origin: ray.origin, direction: ray.direction, enemy: true) {
             pendingCommand = -1
+            clearBuildPreview()
             setGroupPath(to: units[enemy].position, attackMove: true, attackTarget: enemy)
             return
         }
-        if let index = hitUnit(origin: ray.origin, direction: ray.direction, enemy: false) {
+        if hasSelectedUnits(), let enemyBuilding = hitBuilding(origin: ray.origin, direction: ray.direction, enemy: true) {
             pendingCommand = -1
+            clearBuildPreview()
+            setGroupPath(to: buildings[enemyBuilding].position, attackMove: true)
+            return
+        }
+        if let index = hitUnit(origin: ray.origin, direction: ray.direction, enemy: false),
+           units[index].faction == Renderer.playerFaction {
+            pendingCommand = -1
+            clearBuildPreview()
             clearBuildingSelection()
             if toggle {
                 units[index].selected.toggle()
             } else {
-                for i in units.indices where !units[i].enemy { units[i].selected = i == index }
+                for i in units.indices where units[i].faction == Renderer.playerFaction { units[i].selected = i == index }
             }
             updatePathBuffer()
             unitSummary?.needsDisplay = true
@@ -138,7 +150,7 @@ extension Renderer {
            assignSelectedWorkers(to: resource) {
             return
         }
-        if let index = hitBuilding(origin: ray.origin, direction: ray.direction) {
+        if let index = hitBuilding(origin: ray.origin, direction: ray.direction, enemy: false) {
             if hasSelectedUnits(), garrisonSelectedUnits(in: index) {
                 return
             }
@@ -153,6 +165,7 @@ extension Renderer {
     func selectUnits(in rect: NSRect, size: CGSize, additive: Bool) {
         let vp = viewProjection(aspect: Float(size.width / size.height))
         pendingCommand = -1
+        clearBuildPreview()
         clearBuildingSelection()
         if !additive { for i in units.indices { units[i].selected = false } }
         for i in units.indices where isFriendlyAlive(i) {
@@ -165,6 +178,7 @@ extension Renderer {
     }
     func selectUnitType(_ kind: Int) {
         pendingCommand = -1
+        clearBuildPreview()
         clearBuildingSelection()
         let selected = units.indices.filter { isFriendlyAlive($0) && units[$0].selected }
         if selected.contains(where: { units[$0].kind == kind }) {
@@ -178,6 +192,7 @@ extension Renderer {
     }
     func deselectAll() {
         pendingCommand = -1
+        clearBuildPreview()
         for i in units.indices { units[i].selected = false }
         clearBuildingSelection()
         updatePathBuffer()
@@ -185,19 +200,19 @@ extension Renderer {
         minimap?.needsDisplay = true
     }
     func unitCount(kind: Int) -> Int {
-        units.reduce(0) { $0 + (!$1.enemy && $1.health > 0 && $1.kind == kind ? 1 : 0) }
+        units.reduce(0) { $0 + ($1.faction == Renderer.playerFaction && $1.health > 0 && $1.kind == kind ? 1 : 0) }
     }
     func selectedCount(kind: Int) -> Int {
-        units.reduce(0) { $0 + (!$1.enemy && $1.health > 0 && $1.garrisonedIn < 0 && $1.kind == kind && $1.selected ? 1 : 0) }
+        units.reduce(0) { $0 + ($1.faction == Renderer.playerFaction && $1.health > 0 && $1.garrisonedIn < 0 && $1.kind == kind && $1.selected ? 1 : 0) }
     }
     func selectedUnitCount() -> Int {
-        units.reduce(0) { $0 + (!$1.enemy && $1.health > 0 && $1.garrisonedIn < 0 && $1.selected ? 1 : 0) }
+        units.reduce(0) { $0 + ($1.faction == Renderer.playerFaction && $1.health > 0 && $1.garrisonedIn < 0 && $1.selected ? 1 : 0) }
     }
     func currentPopulation() -> Int {
-        units.reduce(0) { $0 + (!$1.enemy && $1.health > 0 ? 1 : 0) }
+        units.reduce(0) { $0 + ($1.faction == Renderer.playerFaction && $1.health > 0 ? 1 : 0) }
     }
     func queuedPopulation() -> Int {
-        buildings.reduce(0) { $0 + $1.productionQueue.count }
+        buildings.reduce(0) { $0 + ($1.faction == Renderer.playerFaction ? $1.productionQueue.count : 0) }
     }
     func usedPopulation() -> Int {
         currentPopulation() + queuedPopulation()
@@ -227,6 +242,7 @@ extension Renderer {
     func payCost(_ cost: [Int]) {
         for i in 0..<Renderer.resourceTypeCount {
             resourceStock[i] -= cost[i]
+            factionResourceStock[Renderer.playerFaction][i] = resourceStock[i]
             matchLogger?.logResourceChange(kind: i, delta: -cost[i], value: resourceStock[i])
         }
         resourceBar?.needsDisplay = true
@@ -234,6 +250,7 @@ extension Renderer {
     func refundCost(_ cost: [Int]) {
         for i in 0..<Renderer.resourceTypeCount {
             resourceStock[i] += cost[i]
+            factionResourceStock[Renderer.playerFaction][i] = resourceStock[i]
             matchLogger?.logResourceChange(kind: i, delta: cost[i], value: resourceStock[i])
         }
         resourceBar?.needsDisplay = true
@@ -246,6 +263,61 @@ extension Renderer {
     }
     func payUnit(_ kind: Int) {
         payCost(Renderer.unitCost[kind])
+    }
+    func unitLevelText(_ kind: Int) -> String {
+        "Lv \(unitUpgradeLevels[Renderer.clampedUnitKind(kind)])"
+    }
+    func unitUpgradeCost(_ kind: Int) -> [Int] {
+        let level = unitUpgradeLevels[Renderer.clampedUnitKind(kind)]
+        return Renderer.unitUpgradeBaseCost[Renderer.clampedUnitKind(kind)].map { $0 * level }
+    }
+    func unitUpgradeCostText(_ kind: Int) -> String {
+        costText(unitUpgradeCost(kind))
+    }
+    func selectedBuildingCanUpgradeUnit(_ kind: Int) -> Bool {
+        let kind = Renderer.clampedUnitKind(kind)
+        guard selectedBuildingCanProduce(kind),
+              unitUpgradeLevels[kind] < Renderer.maxUnitUpgradeLevel else { return false }
+        return canPayCost(unitUpgradeCost(kind))
+    }
+    func selectedBuildingUnitUpgradeText(_ kind: Int) -> String {
+        let kind = Renderer.clampedUnitKind(kind)
+        guard selectedBuildingCanProduce(kind) else { return "" }
+        if unitUpgradeLevels[kind] >= Renderer.maxUnitUpgradeLevel { return "Upgrade: livello massimo" }
+        let cost = unitUpgradeCostText(kind)
+        let missing = missingCostText(unitUpgradeCost(kind))
+        return missing.isEmpty ? "Upgrade Lv \(unitUpgradeLevels[kind] + 1): \(cost)" : "Upgrade: \(missing)"
+    }
+    func unitUpgradeButtonText(_ kind: Int) -> String {
+        let kind = Renderer.clampedUnitKind(kind)
+        return unitUpgradeLevels[kind] >= Renderer.maxUnitUpgradeLevel ? "Max" : "Upg Lv \(unitUpgradeLevels[kind] + 1)"
+    }
+    func upgradeUnit(kind: Int) {
+        let kind = Renderer.clampedUnitKind(kind)
+        if isNetworkClient {
+            guard selectedBuildingCanUpgradeUnit(kind) else { return }
+            multiplayer?.sendCommand(MultiplayerCommand(kind: "unitUpgrade", unitKind: kind, building: selectedBuildingIndex() ?? -1))
+            return
+        }
+        guard selectedBuildingCanUpgradeUnit(kind) else { return }
+        payCost(unitUpgradeCost(kind))
+        unitUpgradeLevels[kind] += 1
+        unitSummary?.needsDisplay = true
+        resourceBar?.needsDisplay = true
+    }
+    func friendlyDamage(kind: Int) -> Float {
+        let level = unitUpgradeLevels[Renderer.clampedUnitKind(kind)]
+        return Renderer.friendlyDamage * (1 + Float(level - 1) * 0.25)
+    }
+    func workerCapacity(for unit: Int) -> Int {
+        guard units.indices.contains(unit) else { return Renderer.workerCapacity }
+        let level = unitUpgradeLevels[Renderer.clampedUnitKind(units[unit].kind)]
+        return Renderer.workerCapacity + (level - 1) * 4
+    }
+    func harvestSeconds(for unit: Int) -> Float {
+        guard units.indices.contains(unit) else { return Renderer.harvestSeconds }
+        let level = unitUpgradeLevels[Renderer.clampedUnitKind(units[unit].kind)]
+        return max(0.35, Renderer.harvestSeconds - Float(level - 1) * 0.12)
     }
     func buildingCostText(_ kind: Int) -> String {
         costText(Renderer.buildingCost[kind])
@@ -275,6 +347,32 @@ extension Renderer {
         guard cells.count == Renderer.buildingFootprint * Renderer.buildingFootprint else { return false }
         return cells.allSatisfy { !occupied.contains($0) }
     }
+    func updateBuildPreview(at point: NSPoint, in size: CGSize) {
+        guard let kind = buildKind(for: pendingCommand),
+              size.width > 0,
+              size.height > 0,
+              !mapEditorEnabled else {
+            clearBuildPreview()
+            return
+        }
+        let ray = makeRay(from: point, in: size)
+        guard let hit = rayHitsPlane(origin: ray.origin, direction: ray.direction) else {
+            clearBuildPreview()
+            return
+        }
+        let cell = Renderer.cellFor(hit)
+        buildPreviewKind = kind
+        buildPreviewCell = cell
+        buildPreviewValid = buildings.count < Renderer.maxBuildingCount &&
+            !selectedWorkers().isEmpty &&
+            canPayBuilding(kind) &&
+            buildCellsAreFree(center: cell, occupied: occupiedCells())
+    }
+    func clearBuildPreview() {
+        buildPreviewCell = -1
+        buildPreviewKind = -1
+        buildPreviewValid = false
+    }
     func nearestBuildCell(to point: SIMD3<Float>) -> Int? {
         let start = Renderer.cellFor(point)
         let occupied = occupiedCells()
@@ -293,11 +391,15 @@ extension Renderer {
         return nil
     }
     func placeBuilding(kind: Int, near point: SIMD3<Float>) {
+        placeBuilding(kind: kind, at: Renderer.cellFor(point))
+    }
+    func placeBuilding(kind: Int, at cell: Int) {
         guard buildings.count < Renderer.maxBuildingCount,
               !selectedWorkers().isEmpty,
               canPayBuilding(kind),
-              let cell = nearestBuildCell(to: point) else { return }
+              buildCellsAreFree(center: cell, occupied: occupiedCells()) else { return }
         payBuilding(kind)
+        clearBuildPreview()
         clearBuildingSelection()
         for i in units.indices { units[i].selected = false }
         buildings.append(Building(position: Renderer.cellCenter(cell), kind: kind, selected: true))
@@ -309,10 +411,10 @@ extension Renderer {
         minimap?.needsDisplay = true
     }
     func isFriendlyAlive(_ i: Int) -> Bool {
-        !units[i].enemy && units[i].health > 0 && units[i].garrisonedIn < 0
+        units[i].faction == Renderer.playerFaction && units[i].health > 0 && units[i].garrisonedIn < 0
     }
     func hasSelectedUnits() -> Bool {
-        units.contains { !$0.enemy && $0.health > 0 && $0.selected }
+        units.contains { $0.faction == Renderer.playerFaction && $0.health > 0 && $0.selected }
     }
     func shouldShowAttackCursor(at point: NSPoint, in size: CGSize) -> Bool {
         guard !mapEditorEnabled, size.width > 0, size.height > 0, hasSelectedUnits() else {
@@ -323,7 +425,7 @@ extension Renderer {
         return hitUnit(origin: ray.origin, direction: ray.direction, enemy: true) != nil
     }
     func selectedBuildingIndex() -> Int? {
-        buildings.firstIndex { $0.selected }
+        buildings.firstIndex { !$0.enemy && $0.selected }
     }
     func selectedBuildingName() -> String? {
         guard let index = selectedBuildingIndex() else { return nil }
@@ -419,7 +521,10 @@ extension Renderer {
         payCost(buildingUpgradeCost(index))
         buildings[index].level += 1
         buildings[index].health = min(1, buildings[index].health + 0.25)
-        if wasBase { populationCap += Renderer.populationUpgradeAmount }
+        if wasBase {
+            populationCap += Renderer.populationUpgradeAmount
+            factionPopulationCaps[Renderer.playerFaction] = populationCap
+        }
         unitSummary?.needsDisplay = true
         resourceBar?.needsDisplay = true
         minimap?.needsDisplay = true
@@ -498,8 +603,9 @@ extension Renderer {
         for i in buildings.indices { buildings[i].selected = false }
     }
     func selectBuilding(_ index: Int) {
-        guard buildings.indices.contains(index), buildings[index].health > 0 else { return }
+        guard buildings.indices.contains(index), !buildings[index].enemy, buildings[index].health > 0 else { return }
         pendingCommand = -1
+        clearBuildPreview()
         for i in units.indices { units[i].selected = false }
         for i in buildings.indices { buildings[i].selected = i == index }
         updatePathBuffer()
@@ -603,15 +709,18 @@ extension Renderer {
         guard units.count < Renderer.maxUnitCount, buildings.indices.contains(buildingIndex), buildings[buildingIndex].health > 0 else { return false }
         let spawnFrom = Renderer.cellFor(buildings[buildingIndex].position)
         guard let cell = nearestFreeCell(to: spawnFrom, reserved: occupiedCells()) else { return false }
-        units.append(Unit(position: Renderer.cellCenter(cell), kind: kind))
-        matchLogger?.logRecruit(kind: kind, faction: "player")
+        var unit = Unit(position: Renderer.cellCenter(cell), kind: kind)
+        unit.faction = buildings[buildingIndex].faction
+        unit.enemy = isHostileToPlayer(unit.faction)
+        units.append(unit)
+        matchLogger?.logRecruit(kind: kind, faction: unit.enemy ? "enemy" : "player")
         return true
     }
     func selectedWorkers() -> [Int] {
         units.indices.filter { isFriendlyAlive($0) && units[$0].selected && units[$0].kind == Renderer.workerKind }
     }
     func basePosition() -> SIMD3<Float>? {
-        buildings.first { $0.kind == 0 }?.position
+        buildings.first { !$0.enemy && $0.kind == 0 && $0.health > 0 }?.position
     }
     func assignSelectedWorkers(to resource: Int) -> Bool {
         guard resourceNodes.indices.contains(resource), resourceNodes[resource].amount > 0 else { return false }
@@ -719,19 +828,23 @@ extension Renderer {
     func useCommand(_ command: Int) {
         guard commandIsEnabled(command) else {
             pendingCommand = -1
+            clearBuildPreview()
             unitSummary?.needsDisplay = true
             return
         }
         if isNetworkClient && (command == Renderer.commandStop || command == Renderer.commandHold) {
             let kind = command == Renderer.commandHold ? "hold" : "stop"
             multiplayer?.sendCommand(MultiplayerCommand(kind: kind, units: selectedNetworkUnits()))
+            clearBuildPreview()
             unitSummary?.needsDisplay = true
             return
         }
         if command == Renderer.commandStop || command == Renderer.commandHold {
+            clearBuildPreview()
             stopSelectedUnits(hold: command == Renderer.commandHold)
         } else {
             pendingCommand = pendingCommand == command ? -1 : command
+            if buildKind(for: pendingCommand) == nil { clearBuildPreview() }
             unitSummary?.needsDisplay = true
         }
     }

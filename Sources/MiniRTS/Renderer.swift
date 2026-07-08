@@ -31,6 +31,13 @@ final class Renderer: NSObject, MTKViewDelegate {
         [20, 70, 35, 10],
         [55, 15, 0, 35]
     ]
+    static let maxUnitUpgradeLevel = 3
+    static let unitUpgradeBaseCost = [
+        [60, 80, 0, 0],
+        [80, 60, 0, 0],
+        [40, 110, 80, 0],
+        [90, 60, 0, 60]
+    ]
     static let buildingNames = ["Base", "Caserma", "Torre"]
     static let buildingProduces = [[0], [1, 2], [3]]
     static let productionQueueLimit = 5
@@ -73,6 +80,10 @@ final class Renderer: NSObject, MTKViewDelegate {
     static let resourceLivestock = 4
     static let resourceOrchard = 5
     static let resourceNames = ["food", "wood", "stone", "gold"]
+    static let playerFaction = 0
+    static let firstEnemyFaction = 1
+    static let enemyStartingPopulationCap = 80
+    static let enemyStartingResources = [260, 320, 180, 90]
     static let workerCapacity = 10
     static let harvestSeconds: Float = 0.7
     static let commandStop = 0
@@ -160,11 +171,22 @@ final class Renderer: NSObject, MTKViewDelegate {
     var buildings: [Building]
     var resourceNodes: [ResourceNode]
     var resourceStock = Array(repeating: 0, count: Renderer.resourceTypeCount)
+    var factionTeams = [0, 1]
+    var factionResourceStock = [
+        Array(repeating: 0, count: Renderer.resourceTypeCount),
+        Renderer.enemyStartingResources
+    ]
+    var factionPopulationCaps = [Renderer.startingPopulationCap, Renderer.enemyStartingPopulationCap]
+    var factionBuildTimers: [Float] = [0, 2.5]
+    var unitUpgradeLevels = Array(repeating: 1, count: Renderer.unitTypeCount)
     var populationCap = Renderer.startingPopulationCap
     var units: [Unit]
     var flows: [Int: [Int]] = [:]
     var nextOrder = 1
     var pendingCommand = -1
+    var buildPreviewCell = -1
+    var buildPreviewKind = -1
+    var buildPreviewValid = false
     var frameIndex = 0
     var mapEditorEnabled = false
     var mapBrush = Renderer.mapBrushWater
@@ -174,6 +196,8 @@ final class Renderer: NSObject, MTKViewDelegate {
     var cameraHeight: Float = 44
     var keys = Set<String>()
     var fpsStats = FPSStats()
+    var enemyAIEnabled = true
+    var enemyAI = EnemyAIState()
     var matchLogger: MatchLogger?
     var multiplayer: MultiplayerSession?
     var multiplayerSnapshotTimer: Float = 0
@@ -288,7 +312,8 @@ final class Renderer: NSObject, MTKViewDelegate {
         self.buildings = buildings
         self.resourceNodes = resources
         self.units = units
-        self.populationCap = max(Renderer.startingPopulationCap, units.filter { !$0.enemy && $0.health > 0 }.count + 20)
+        self.populationCap = max(Renderer.startingPopulationCap, units.filter { $0.faction == Renderer.playerFaction && $0.health > 0 }.count + 20)
+        self.factionPopulationCaps[Renderer.playerFaction] = self.populationCap
         super.init()
         for i in terrainHeightInstances.indices {
             terrainHeightInstances[i].reserveCapacity(Renderer.cellCount / 8)

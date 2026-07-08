@@ -319,8 +319,9 @@ extension Renderer {
     static func carryingTint(kind: Int, selected: Bool) -> SIMD4<Float> {
         mix(unitTint(kind: kind, selected: selected), SIMD4<Float>(1.0, 0.86, 0.20, 1), 0.45)
     }
-    static func buildingTint(kind: Int, selected: Bool) -> SIMD4<Float> {
-        selected ? mix(buildingColor(kind), SIMD4<Float>(1.0, 0.86, 0.20, 1), 0.35) : buildingColor(kind)
+    static func buildingTint(kind: Int, selected: Bool, enemy: Bool = false) -> SIMD4<Float> {
+        let base = enemy ? SIMD4<Float>(0.88, 0.16, 0.14, 1) : buildingColor(kind)
+        return selected ? mix(base, SIMD4<Float>(1.0, 0.86, 0.20, 1), 0.35) : base
     }
     static func resourceTint(kind _: Int, amount: Int) -> SIMD4<Float> {
         let fullness = max(0.25, Float(amount) / Float(resourceAmount))
@@ -519,7 +520,9 @@ extension Renderer {
                 for dx in -3...3 where abs(dx) + abs(dz) <= 4 {
                     let cell = index(x: camp.0 + dx, z: camp.1 + dz)
                     if blocked.contains(cell) || occupied.contains(cell) { continue }
-                    units.append(Unit(position: cellCenter(cell), kind: 0, enemy: true))
+                    var unit = Unit(position: cellCenter(cell), kind: 0, enemy: true)
+                    unit.faction = Renderer.firstEnemyFaction
+                    units.append(unit)
                     occupied.insert(cell)
                     enemies += 1
                     if enemies == enemyCount { return units }

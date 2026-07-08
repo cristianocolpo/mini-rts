@@ -32,10 +32,10 @@ extension Renderer {
         }
         return bestIndex
     }
-    func hitBuilding(origin: SIMD3<Float>, direction: SIMD3<Float>) -> Int? {
+    func hitBuilding(origin: SIMD3<Float>, direction: SIMD3<Float>, enemy: Bool? = nil) -> Int? {
         var bestIndex: Int?
         var bestDistance = Float.greatestFiniteMagnitude
-        for i in buildings.indices where buildings[i].health > 0 {
+        for i in buildings.indices where buildings[i].health > 0 && (enemy == nil || buildings[i].enemy == enemy) {
             if let distance = rayHitsBox(origin: origin, direction: direction, center: buildings[i].position, half: Renderer.buildingHalf, height: Renderer.buildingHeight),
                distance < bestDistance {
                 bestIndex = i
@@ -93,6 +93,7 @@ extension Renderer {
     func issueGroundCommand(to target: SIMD3<Float>) {
         let command = pendingCommand
         pendingCommand = -1
+        clearBuildPreview()
         if let kind = buildKind(for: command) {
             placeBuilding(kind: kind, near: target)
             unitSummary?.needsDisplay = true
@@ -203,7 +204,7 @@ extension Renderer {
     }
     func rebuildFlows() {
         var goalsByOrder: [Int: [Int]] = [:]
-        for unit in units where !unit.enemy && unit.health > 0 && unit.garrisonedIn < 0 && unit.goal >= 0 { goalsByOrder[unit.order, default: []].append(unit.goal) }
+        for unit in units where unit.health > 0 && unit.garrisonedIn < 0 && unit.goal >= 0 { goalsByOrder[unit.order, default: []].append(unit.goal) }
         flows.removeAll(keepingCapacity: true)
         for (order, goals) in goalsByOrder {
             var blocked = blockedCells
@@ -294,10 +295,10 @@ extension Renderer {
         }
     }
     func planWaitingUnits() {
-        for i in units.indices where isFriendlyAlive(i) {
+        for i in units.indices where isMobileAlive(i) {
             units[i].waitFrames = units[i].goal >= 0 && units[i].path.isEmpty ? units[i].waitFrames + 1 : 0
         }
-        let waiting = units.indices.filter { isFriendlyAlive($0) && units[$0].goal >= 0 && units[$0].path.isEmpty }.sorted {
+        let waiting = units.indices.filter { isMobileAlive($0) && units[$0].goal >= 0 && units[$0].path.isEmpty }.sorted {
             if units[$0].waitFrames != units[$1].waitFrames { return units[$0].waitFrames > units[$1].waitFrames }
             return approachCost($0) < approachCost($1)
         }
@@ -455,7 +456,7 @@ extension Renderer {
                 changed = true
                 continue
             }
-            let amount = min(Renderer.workerCapacity, resourceNodes[resource].amount)
+            let amount = min(workerCapacity(for: i), resourceNodes[resource].amount)
             resourceNodes[resource].amount -= amount
             matchLogger?.logResourceNodeChange(kind: resourceNodes[resource].kind, delta: -amount, value: resourceNodes[resource].amount)
             units[i].carrying = amount
@@ -480,6 +481,7 @@ extension Renderer {
             let kind = units[i].carryingKind >= 0 ? units[i].carryingKind : resourceNodes[resource].kind
             if resourceStock.indices.contains(kind) {
                 resourceStock[kind] += units[i].carrying
+                factionResourceStock[Renderer.playerFaction][kind] = resourceStock[kind]
                 matchLogger?.logResourceChange(kind: kind, delta: units[i].carrying, value: resourceStock[kind])
             }
             units[i].carrying = 0
@@ -506,7 +508,7 @@ extension Renderer {
         units[i].lastCell = -1
         units[i].waitFrames = 0
         units[i].path = []
-        units[i].harvestTimer = Renderer.harvestSeconds
+        units[i].harvestTimer = harvestSeconds(for: i)
         return true
     }
     func updateProduction(dt: Float) -> Bool {

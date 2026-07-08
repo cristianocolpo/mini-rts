@@ -19,7 +19,7 @@ extension Renderer {
             let tint = unit.carrying > 0 ? Renderer.carryingTint(kind: kind, selected: unit.selected) : Renderer.unitTint(kind: kind, selected: unit.selected)
             unitInstancesByKind[kind].append(Instance(
                 offset: SIMD4<Float>(unit.position.x, unit.position.y, unit.position.z, 0),
-                tint: unit.enemy ? Renderer.enemyTint(health: unit.health) : tint
+                tint: isHostileToPlayer(unit.faction) ? Renderer.enemyTint(health: unit.health) : tint
             ))
         }
         for kind in unitInstancesByKind.indices {
@@ -32,7 +32,7 @@ extension Renderer {
         for building in buildings where building.health > 0 {
             buildingInstances.append(Instance(
                 offset: SIMD4<Float>(building.position.x, building.position.y, building.position.z, 0),
-                tint: Renderer.buildingTint(kind: building.kind, selected: building.selected)
+                tint: Renderer.buildingTint(kind: building.kind, selected: building.selected, enemy: building.enemy)
             ))
         }
         buildingInstanceCount = buildingInstances.count
@@ -81,7 +81,7 @@ extension Renderer {
         for i in visibleCells.indices { visibleCells[i] = false }
         let radius = Renderer.sightRadius
         let radiusSquared = radius * radius
-        for unit in units where !unit.enemy && unit.health > 0 && unit.garrisonedIn < 0 {
+        for unit in units where !isHostileToPlayer(unit.faction) && unit.health > 0 && unit.garrisonedIn < 0 {
             let cell = Renderer.cellFor(unit.position)
             let unitX = Renderer.cellX(cell)
             let unitZ = Renderer.cellZ(cell)
@@ -104,7 +104,8 @@ extension Renderer {
         fogInstances.removeAll(keepingCapacity: true)
         for cell in visibleCells.indices where !visibleCells[cell] {
             let center = Renderer.cellCenter(cell)
-            fogInstances.append(Instance(offset: SIMD4<Float>(center.x, 0, center.z, 0), tint: SIMD4<Float>(1, 1, 1, 1)))
+            let alpha: Float = exploredCells[cell] ? 0.38 : 0.82
+            fogInstances.append(Instance(offset: SIMD4<Float>(center.x, 0, center.z, 0), tint: SIMD4<Float>(1, 1, 1, alpha)))
         }
         fogInstanceCount = fogInstances.count
         writeInstances(fogInstances, to: fogInstanceBuffers[frameIndex % Renderer.inFlightBuffers])
@@ -156,10 +157,25 @@ extension Renderer {
         }
         return best >= 0 ? best : nil
     }
-    func nearestEnemy(from position: SIMD3<Float>, range: Float) -> Int? {
+    func nearestUnit(from position: SIMD3<Float>, enemy: Bool, range: Float) -> Int? {
         var best = -1
         var bestDistance = range
-        for i in units.indices where units[i].enemy && units[i].health > 0 && units[i].garrisonedIn < 0 {
+        for i in units.indices where units[i].enemy == enemy && units[i].health > 0 && units[i].garrisonedIn < 0 {
+            let distance = simd_distance(position, units[i].position)
+            if distance <= bestDistance {
+                best = i
+                bestDistance = distance
+            }
+        }
+        return best >= 0 ? best : nil
+    }
+    func nearestEnemy(from position: SIMD3<Float>, range: Float) -> Int? {
+        nearestUnit(from: position, enemy: true, range: range)
+    }
+    func nearestHostileUnit(from position: SIMD3<Float>, faction: Int, range: Float) -> Int? {
+        var best = -1
+        var bestDistance = range
+        for i in units.indices where units[i].health > 0 && units[i].garrisonedIn < 0 && factionsAreHostile(units[i].faction, faction) {
             let distance = simd_distance(position, units[i].position)
             if distance <= bestDistance {
                 best = i
@@ -171,7 +187,7 @@ extension Renderer {
     func nearestBuilding(for unit: Int, range: Float) -> Int? {
         var best = -1
         var bestDistance = range
-        for i in buildings.indices where buildings[i].health > 0 {
+        for i in buildings.indices where buildings[i].health > 0 && factionsAreHostile(buildings[i].faction, units[unit].faction) {
             let distance = simd_distance(units[unit].position, buildings[i].position)
             if distance <= bestDistance {
                 best = i
@@ -190,9 +206,10 @@ extension Renderer {
         buildings[index].selected = false
         buildings[index].productionQueue = []
         buildings[index].productionTimer = 0
+        let killer = isHostileToPlayer(buildings[index].faction) ? "player" : "enemy"
         for unitIndex in buildings[index].garrison {
             if units[unitIndex].health > 0 {
-                markUnitKilled(unitIndex, by: "enemy")
+                markUnitKilled(unitIndex, by: killer)
                 units[unitIndex].garrisonedIn = -1
             }
         }
@@ -206,14 +223,15 @@ extension Renderer {
             buildings[i].cooldown = max(0, buildings[i].cooldown - dt)
             let attack = buildingAttackPoints(i)
             guard attack > 0, buildings[i].cooldown <= 0,
-                  let target = nearestEnemy(from: buildings[i].position, range: Renderer.buildingAttackRange) else { continue }
+                  let target = nearestHostileUnit(from: buildings[i].position, faction: buildings[i].faction, range: Renderer.buildingAttackRange) else { continue }
             buildings[i].cooldown = Renderer.buildingAttackCooldown
             units[target].health -= Float(attack) * Renderer.buildingDamagePerPoint
-            shots.append(Vertex(buildings[i].position.x, Renderer.buildingHeight, buildings[i].position.z, SIMD4<Float>(1.0, 0.88, 0.25, 1)))
-            shots.append(Vertex(units[target].position.x, 0.75, units[target].position.z, SIMD4<Float>(1.0, 0.88, 0.25, 1)))
+            let color = buildings[i].enemy ? SIMD4<Float>(1, 0.25, 0.15, 1) : SIMD4<Float>(1.0, 0.88, 0.25, 1)
+            shots.append(Vertex(buildings[i].position.x, Renderer.buildingHeight, buildings[i].position.z, color))
+            shots.append(Vertex(units[target].position.x, 0.75, units[target].position.z, color))
             if units[target].health <= 0 {
                 killed = true
-                markUnitKilled(target, by: "player")
+                markUnitKilled(target, by: buildings[i].enemy ? "enemy" : "player")
             }
         }
         return killed
@@ -226,13 +244,15 @@ extension Renderer {
             units[i].cooldown = max(0, units[i].cooldown - dt)
         }
         for i in units.indices where units[i].health > 0 && units[i].garrisonedIn < 0 {
-            if units[i].enemy && liveTarget(i) == nil, let building = nearestBuilding(for: i, range: Renderer.attackRange) {
+            if liveTarget(i) == nil, let building = nearestBuilding(for: i, range: Renderer.attackRange) {
                 holding.insert(i)
                 guard units[i].cooldown <= 0 else { continue }
                 units[i].cooldown = Renderer.attackCooldown
-                let deadBuilding = damageBuilding(building, amount: Renderer.enemyDamage)
-                shots.append(Vertex(units[i].position.x, 0.75, units[i].position.z, SIMD4<Float>(1, 0.25, 0.15, 1)))
-                shots.append(Vertex(buildings[building].position.x, Renderer.buildingHeight, buildings[building].position.z, SIMD4<Float>(1, 0.25, 0.15, 1)))
+                let damage = units[i].enemy ? Renderer.enemyDamage : friendlyDamage(kind: units[i].kind)
+                let deadBuilding = damageBuilding(building, amount: damage)
+                let color = units[i].enemy ? SIMD4<Float>(1, 0.25, 0.15, 1) : SIMD4<Float>(1, 0.95, 0.35, 1)
+                shots.append(Vertex(units[i].position.x, 0.75, units[i].position.z, color))
+                shots.append(Vertex(buildings[building].position.x, Renderer.buildingHeight, buildings[building].position.z, color))
                 died = died || deadBuilding
                 continue
             }
@@ -253,7 +273,7 @@ extension Renderer {
             units[i].attackTarget = target
             guard units[i].cooldown <= 0 else { continue }
             units[i].cooldown = Renderer.attackCooldown
-            units[target].health -= units[i].enemy ? Renderer.enemyDamage : Renderer.friendlyDamage
+            units[target].health -= units[i].enemy ? Renderer.enemyDamage : friendlyDamage(kind: units[i].kind)
             let color = units[i].enemy ? SIMD4<Float>(1, 0.25, 0.15, 1) : SIMD4<Float>(1, 0.95, 0.35, 1)
             shots.append(Vertex(units[i].position.x, 0.75, units[i].position.z, color))
             shots.append(Vertex(units[target].position.x, 0.75, units[target].position.z, color))
@@ -291,7 +311,7 @@ extension Renderer {
         onMatchFinished?(summary)
     }
     func liveUnitCount(enemy: Bool) -> Int {
-        units.reduce(0) { $0 + ($1.enemy == enemy && $1.health > 0 ? 1 : 0) }
+        units.reduce(0) { $0 + (isHostileToPlayer($1.faction) == enemy && $1.health > 0 ? 1 : 0) }
     }
     func resourceTotal() -> Int {
         resourceStock.reduce(0, +)
@@ -306,7 +326,7 @@ extension Renderer {
         matchLogger?.logExplored(percent: percent)
     }
     func markUnitKilled(_ index: Int, by killerFaction: String) {
-        let faction = units[index].enemy ? "enemy" : "player"
+        let faction = isHostileToPlayer(units[index].faction) ? "enemy" : "player"
         matchLogger?.logUnitKilled(faction: faction, kind: units[index].kind, by: killerFaction)
         units[index].health = 0
         units[index].selected = false
@@ -354,6 +374,7 @@ extension Renderer {
         }
         let workerChanged = updateWorkerGathering(dt: dt)
         let productionChanged = updateProduction(dt: dt)
+        let enemyChanged = updateEnemyAI(dt: dt)
         let combat = updateCombat(dt: dt)
         if combat.died || workerChanged || productionChanged { rebuildFlows() }
         planWaitingUnits()
@@ -387,12 +408,12 @@ extension Renderer {
             }
         }
         if needsFlowRebuild { rebuildFlows() }
-        if combat.died || workerChanged || productionChanged {
+        if combat.died || workerChanged || productionChanged || enemyChanged {
             unitSummary?.needsDisplay = true
             resourceBar?.needsDisplay = true
             minimap?.needsDisplay = true
         }
-        if combat.died || workerChanged || productionChanged || needsFlowRebuild || frameIndex.isMultiple(of: Renderer.pathRefreshFrames) { updatePathBuffer() }
+        if combat.died || workerChanged || productionChanged || enemyChanged || needsFlowRebuild || frameIndex.isMultiple(of: Renderer.pathRefreshFrames) { updatePathBuffer() }
         broadcastMultiplayerSnapshot(dt: dt)
         if let matchLogger {
             let playerUnits = liveUnitCount(enemy: false)
@@ -509,12 +530,13 @@ extension Renderer {
         for building in buildings where building.health > 0 {
             var instance = Instance(
                 offset: SIMD4<Float>(building.position.x, building.position.y, building.position.z, 0),
-                tint: Renderer.buildingTint(kind: building.kind, selected: building.selected)
+                tint: Renderer.buildingTint(kind: building.kind, selected: building.selected, enemy: building.enemy)
             )
             encoder.setVertexBuffer(buildingBuffers[building.kind], offset: 0, index: 0)
             encoder.setVertexBytes(&instance, length: MemoryLayout<Instance>.stride, index: 2)
             encoder.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: buildingVertexCounts[building.kind], instanceCount: 1)
         }
+        drawBuildPreview(encoder)
         if resourceInstanceCount > 0 {
             for resource in resourceNodes where resource.amount > 0 {
                 let style = Renderer.clampedResourceStyle(resource.style)
@@ -546,5 +568,19 @@ extension Renderer {
         encoder.endEncoding()
         commandBuffer.present(drawable)
         commandBuffer.commit()
+    }
+    func drawBuildPreview(_ encoder: MTLRenderCommandEncoder) {
+        guard let kind = buildKind(for: pendingCommand),
+              kind == buildPreviewKind,
+              buildPreviewCell >= 0,
+              buildingBuffers.indices.contains(kind) else { return }
+        let center = Renderer.cellCenter(buildPreviewCell)
+        let tint = buildPreviewValid ? SIMD4<Float>(0.30, 1.00, 0.36, 0.56) : SIMD4<Float>(1.00, 0.20, 0.16, 0.56)
+        var instance = Instance(offset: SIMD4<Float>(center.x, center.y, center.z, 0), tint: tint)
+        encoder.setDepthStencilState(fogDepthState)
+        encoder.setVertexBuffer(buildingBuffers[kind], offset: 0, index: 0)
+        encoder.setVertexBytes(&instance, length: MemoryLayout<Instance>.stride, index: 2)
+        encoder.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: buildingVertexCounts[kind], instanceCount: 1)
+        encoder.setDepthStencilState(depthState)
     }
 }

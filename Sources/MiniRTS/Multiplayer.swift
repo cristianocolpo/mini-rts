@@ -37,6 +37,7 @@ struct MultiplayerUnitState: Codable {
     var kind: Int
     var health: Float
     var enemy: Bool
+    var faction: Int
     var goal: Int
     var order: Int
     var attackMove: Bool
@@ -59,6 +60,8 @@ struct MultiplayerBuildingState: Codable {
     var kind: Int
     var level: Int
     var health: Float
+    var enemy: Bool
+    var faction: Int
     var garrison: [Int]
     var productionQueue: [Int]
     var productionTimer: Float
@@ -70,6 +73,10 @@ struct MultiplayerSnapshot: Codable {
     var buildings: [MultiplayerBuildingState]
     var resourceAmounts: [Int]
     var resourceStock: [Int]
+    var factionResourceStock: [[Int]]
+    var factionPopulationCaps: [Int]
+    var factionTeams: [Int]
+    var unitUpgradeLevels: [Int]
     var populationCap: Int
 }
 
@@ -268,6 +275,7 @@ extension Renderer {
         let ray = makeRay(from: point, in: size)
         if keys.contains("a"), hasSelectedUnits() {
             pendingCommand = -1
+            clearBuildPreview()
             if let enemy = hitUnit(origin: ray.origin, direction: ray.direction, enemy: true) {
                 sendUnitCommand("attackUnit", target: enemy)
             } else if let target = rayHitsPlane(origin: ray.origin, direction: ray.direction) {
@@ -277,16 +285,23 @@ extension Renderer {
         }
         if hasSelectedUnits(), let enemy = hitUnit(origin: ray.origin, direction: ray.direction, enemy: true) {
             pendingCommand = -1
+            clearBuildPreview()
             sendUnitCommand("attackUnit", target: enemy)
             return
         }
-        if let index = hitUnit(origin: ray.origin, direction: ray.direction, enemy: false) {
+        if hasSelectedUnits(), let enemyBuilding = hitBuilding(origin: ray.origin, direction: ray.direction, enemy: true) {
+            sendGroundCommand("attackMove", to: buildings[enemyBuilding].position)
+            return
+        }
+        if let index = hitUnit(origin: ray.origin, direction: ray.direction, enemy: false),
+           units[index].faction == Renderer.playerFaction {
             pendingCommand = -1
+            clearBuildPreview()
             clearBuildingSelection()
             if toggle {
                 units[index].selected.toggle()
             } else {
-                for i in units.indices where !units[i].enemy { units[i].selected = i == index }
+                for i in units.indices where units[i].faction == Renderer.playerFaction { units[i].selected = i == index }
             }
             updatePathBuffer()
             unitSummary?.needsDisplay = true
@@ -300,13 +315,15 @@ extension Renderer {
         if let resource = hitResource(origin: ray.origin, direction: ray.direction), !selectedWorkers().isEmpty {
             multiplayer?.sendCommand(MultiplayerCommand(kind: "gather", units: selectedWorkers(), target: resource))
             pendingCommand = -1
+            clearBuildPreview()
             unitSummary?.needsDisplay = true
             return
         }
-        if let index = hitBuilding(origin: ray.origin, direction: ray.direction) {
+        if let index = hitBuilding(origin: ray.origin, direction: ray.direction, enemy: false) {
             if hasSelectedUnits() {
                 multiplayer?.sendCommand(MultiplayerCommand(kind: "garrison", units: selectedNetworkUnits(), building: index))
                 pendingCommand = -1
+                clearBuildPreview()
                 unitSummary?.needsDisplay = true
                 return
             }
@@ -322,6 +339,7 @@ extension Renderer {
     func sendPendingGroundCommand(to target: SIMD3<Float>) {
         let command = pendingCommand
         pendingCommand = -1
+        clearBuildPreview()
         if let kind = buildKind(for: command) {
             multiplayer?.sendCommand(MultiplayerCommand(kind: "build", units: selectedWorkers(), x: target.x, z: target.z, unitKind: kind))
         } else if command == Renderer.commandAttackMove {
@@ -337,12 +355,14 @@ extension Renderer {
     func sendGroundCommand(_ kind: String, to target: SIMD3<Float>) {
         multiplayer?.sendCommand(MultiplayerCommand(kind: kind, units: selectedNetworkUnits(), x: target.x, z: target.z))
         pendingCommand = -1
+        clearBuildPreview()
         unitSummary?.needsDisplay = true
     }
 
     func sendUnitCommand(_ kind: String, target: Int) {
         multiplayer?.sendCommand(MultiplayerCommand(kind: kind, units: selectedNetworkUnits(), target: target))
         pendingCommand = -1
+        clearBuildPreview()
         unitSummary?.needsDisplay = true
     }
 
@@ -380,6 +400,8 @@ extension Renderer {
             withNetworkBuilding(command.building) { produceUnit(kind: command.unitKind) }
         case "upgrade":
             withNetworkBuilding(command.building) { upgradeSelectedBuilding() }
+        case "unitUpgrade":
+            withNetworkBuilding(command.building) { upgradeUnit(kind: command.unitKind) }
         case "cancelQueue":
             withNetworkBuilding(command.building) { cancelSelectedBuildingQueue() }
         case "eject":
@@ -401,7 +423,7 @@ extension Renderer {
     }
 
     func withNetworkBuilding(_ index: Int, _ body: () -> Void) {
-        guard buildings.indices.contains(index) else { return }
+        guard buildings.indices.contains(index), !buildings[index].enemy else { return }
         withSavedSelection {
             for i in units.indices { units[i].selected = false }
             for i in buildings.indices { buildings[i].selected = i == index }
@@ -446,6 +468,7 @@ extension Renderer {
                     kind: unit.kind,
                     health: unit.health,
                     enemy: unit.enemy,
+                    faction: unit.faction,
                     goal: unit.goal,
                     order: unit.order,
                     attackMove: unit.attackMove,
@@ -469,6 +492,8 @@ extension Renderer {
                     kind: building.kind,
                     level: building.level,
                     health: building.health,
+                    enemy: building.enemy,
+                    faction: building.faction,
                     garrison: building.garrison,
                     productionQueue: building.productionQueue,
                     productionTimer: building.productionTimer
@@ -476,6 +501,10 @@ extension Renderer {
             },
             resourceAmounts: resourceNodes.map(\.amount),
             resourceStock: resourceStock,
+            factionResourceStock: factionResourceStock,
+            factionPopulationCaps: factionPopulationCaps,
+            factionTeams: factionTeams,
+            unitUpgradeLevels: unitUpgradeLevels,
             populationCap: populationCap
         )
     }
@@ -491,9 +520,10 @@ extension Renderer {
         let selectedBuilding = selectedBuildingIndex()
         units = snapshot.units.enumerated().map { index, state in
             var unit = Unit(position: SIMD3<Float>(state.x, state.y, state.z), kind: state.kind)
-            unit.selected = selectedUnits.contains(index) && !state.enemy && state.health > 0 && state.garrisonedIn < 0
+            unit.selected = selectedUnits.contains(index) && state.faction == Renderer.playerFaction && state.health > 0 && state.garrisonedIn < 0
             unit.health = state.health
             unit.enemy = state.enemy
+            unit.faction = state.faction
             unit.goal = state.goal
             unit.order = state.order
             unit.attackMove = state.attackMove
@@ -512,8 +542,10 @@ extension Renderer {
         buildings = snapshot.buildings.enumerated().map { index, state in
             var building = Building(position: SIMD3<Float>(state.x, state.y, state.z), kind: state.kind)
             building.level = state.level
-            building.selected = (selectedBuilding.map { $0 == index } ?? false) && state.health > 0
+            building.selected = (selectedBuilding.map { $0 == index } ?? false) && !state.enemy && state.health > 0
             building.health = state.health
+            building.enemy = state.enemy
+            building.faction = state.faction
             building.garrison = state.garrison
             building.productionQueue = state.productionQueue
             building.productionTimer = state.productionTimer
@@ -524,6 +556,12 @@ extension Renderer {
         }
         for i in resourceStock.indices where i < snapshot.resourceStock.count {
             resourceStock[i] = snapshot.resourceStock[i]
+        }
+        factionResourceStock = snapshot.factionResourceStock
+        factionPopulationCaps = snapshot.factionPopulationCaps
+        factionTeams = snapshot.factionTeams
+        for i in unitUpgradeLevels.indices where i < snapshot.unitUpgradeLevels.count {
+            unitUpgradeLevels[i] = snapshot.unitUpgradeLevels[i]
         }
         populationCap = snapshot.populationCap
         frameIndex = max(frameIndex, snapshot.frame)

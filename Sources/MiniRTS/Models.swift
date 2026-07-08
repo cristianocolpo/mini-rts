@@ -26,6 +26,7 @@ struct Unit {
     var selected = false
     var health: Float = 1
     var enemy = false
+    var faction = Renderer.playerFaction
     var goal = -1
     var order = 0
     var lastCell = -1
@@ -50,6 +51,8 @@ struct Building {
     var level = 1
     var selected = false
     var health: Float = 1
+    var enemy = false
+    var faction = Renderer.playerFaction
     var cooldown: Float = 0
     var garrison: [Int] = []
     var productionQueue: [Int] = []

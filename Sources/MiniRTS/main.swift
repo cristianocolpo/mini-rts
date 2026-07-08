@@ -440,7 +440,9 @@ func makeStressRenderer() -> Renderer {
     let view = GameView(frame: NSRect(x: 0, y: 0, width: 900, height: 900), device: device)
     view.colorPixelFormat = .bgra8Unorm
     view.depthStencilPixelFormat = .depth32Float
-    return Renderer(view: view)
+    let renderer = Renderer(view: view)
+    renderer.enemyAIEnabled = false
+    return renderer
 }
 func issueStressOrder(_ renderer: Renderer, indices: Range<Int>, target: Int) {
     for i in renderer.units.indices { renderer.units[i].selected = indices.contains(i) }

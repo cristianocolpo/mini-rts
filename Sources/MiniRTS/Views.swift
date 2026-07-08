@@ -140,6 +140,9 @@ final class UnitSummaryView: NSView {
         let size = min(22, (rect.width - 16 - gap * CGFloat(Renderer.productionQueueLimit - 1)) / CGFloat(Renderer.productionQueueLimit))
         return NSRect(x: rect.minX + 8 + CGFloat(slot) * (size + gap), y: rect.minY + 28, width: size, height: size)
     }
+    func unitUpgradeButtonRect(in rect: NSRect) -> NSRect {
+        NSRect(x: rect.minX + 8, y: rect.maxY - 28, width: max(44, rect.width - 16), height: 20)
+    }
     func drawCard(kind: Int, rect: NSRect) {
         guard let renderer else { return }
         let selected = renderer.selectedCount(kind: kind) > 0
@@ -157,8 +160,12 @@ final class UnitSummaryView: NSView {
         if renderer.selectedBuildingName() != nil {
             drawCostIcons(Renderer.unitCost[kind], at: NSPoint(x: rect.minX + 48, y: rect.minY + 40), alpha: canProduce ? 1 : 0.45)
             renderer.selectedBuildingProduceReason(kind).draw(in: NSRect(x: rect.minX + 48, y: rect.minY + 60, width: max(40, rect.width - 58), height: 28), withAttributes: textStyle(NSColor(white: 0.75, alpha: canProduce ? 1 : 0.45), 11, .regular))
+            if renderer.selectedBuildingCanProduce(kind) {
+                renderer.selectedBuildingUnitUpgradeText(kind).draw(in: NSRect(x: rect.minX + 8, y: rect.maxY - 52, width: rect.width - 16, height: 16), withAttributes: textStyle(NSColor(white: 0.76, alpha: 1), 9, .regular))
+                drawButton(renderer.unitUpgradeButtonText(kind), rect: unitUpgradeButtonRect(in: rect), enabled: renderer.selectedBuildingCanUpgradeUnit(kind))
+            }
         } else {
-            let status = "sel \(renderer.selectedCount(kind: kind))"
+            let status = "sel \(renderer.selectedCount(kind: kind))  \(renderer.unitLevelText(kind))"
             status.draw(in: NSRect(x: rect.minX + 48, y: rect.minY + 38, width: max(40, rect.width - 58), height: rect.height - 44), withAttributes: textStyle(NSColor(white: 0.75, alpha: 1), 11, .regular))
         }
     }
@@ -282,6 +289,11 @@ final class UnitSummaryView: NSView {
                 return
             }
             for kind in 0..<Renderer.unitTypeCount where productionCardRect(kind).contains(point) {
+                if unitUpgradeButtonRect(in: productionCardRect(kind)).contains(point) {
+                    renderer?.upgradeUnit(kind: kind)
+                    needsDisplay = true
+                    return
+                }
                 if renderer?.selectedBuildingCanQueue(kind) == true { renderer?.produceUnit(kind: kind) }
                 needsDisplay = true
                 return
@@ -329,7 +341,7 @@ final class MiniMapView: NSView {
         drawResources(renderer.resourceNodes, in: map, renderer: renderer)
         drawBuildings(renderer.buildings, in: map, renderer: renderer)
         drawUnits(renderer.units, in: map, renderer: renderer)
-        if !renderer.mapEditorEnabled { drawFog(renderer.visibleCells, in: map, renderer: renderer) }
+        if !renderer.mapEditorEnabled { drawFog(renderer, in: map) }
         drawViewField(renderer, in: map)
         drawCamera(renderer.cameraCenter, in: map, renderer: renderer)
         NSGraphicsContext.restoreGraphicsState()
@@ -370,7 +382,7 @@ final class MiniMapView: NSView {
             let point = mapPoint(building.position, in: map, renderer: renderer)
             let size: CGFloat = building.selected ? 10 : 8
             let rect = NSRect(x: point.x - size / 2, y: point.y - size / 2, width: size, height: size)
-            Renderer.buildingNSColor(building.kind).setFill()
+            (building.enemy ? NSColor.systemRed : Renderer.buildingNSColor(building.kind)).setFill()
             NSBezierPath(rect: rect).fill()
             if building.selected {
                 NSColor.systemYellow.setStroke()
@@ -400,21 +412,39 @@ final class MiniMapView: NSView {
             }
         }
     }
-    func drawFog(_ visible: [Bool], in map: NSRect, renderer: Renderer) {
-        guard visible.count == Renderer.cellCount else { return }
+    func drawFog(_ renderer: Renderer, in map: NSRect) {
+        guard renderer.visibleCells.count == Renderer.cellCount,
+              renderer.exploredCells.count == Renderer.cellCount else { return }
         let step = 3
-        NSColor.black.withAlphaComponent(0.62).setFill()
+        NSColor.black.withAlphaComponent(0.72).setFill()
         for z in stride(from: 0, to: Renderer.gridSize, by: step) {
-            for x in stride(from: 0, to: Renderer.gridSize, by: step) where !blockHasVisible(x: x, z: z, size: step, visible: visible) {
+            for x in stride(from: 0, to: Renderer.gridSize, by: step) where !blockHasExplored(x: x, z: z, size: step, renderer: renderer) {
+                fillCells(x: x, z: z, width: min(step, Renderer.gridSize - x), height: min(step, Renderer.gridSize - z), in: map, renderer: renderer)
+            }
+        }
+        NSColor.black.withAlphaComponent(0.34).setFill()
+        for z in stride(from: 0, to: Renderer.gridSize, by: step) {
+            for x in stride(from: 0, to: Renderer.gridSize, by: step)
+            where blockHasExplored(x: x, z: z, size: step, renderer: renderer) && !blockHasVisible(x: x, z: z, size: step, renderer: renderer) {
                 fillCells(x: x, z: z, width: min(step, Renderer.gridSize - x), height: min(step, Renderer.gridSize - z), in: map, renderer: renderer)
             }
         }
     }
-    func blockHasVisible(x: Int, z: Int, size: Int, visible: [Bool]) -> Bool {
+    func blockHasVisible(x: Int, z: Int, size: Int, renderer: Renderer) -> Bool {
         let maxX = min(Renderer.gridSize, x + size)
         let maxZ = min(Renderer.gridSize, z + size)
         for zz in z..<maxZ {
-            for xx in x..<maxX where visible[Renderer.index(x: xx, z: zz)] {
+            for xx in x..<maxX where renderer.visibleCells[Renderer.index(x: xx, z: zz)] {
+                return true
+            }
+        }
+        return false
+    }
+    func blockHasExplored(x: Int, z: Int, size: Int, renderer: Renderer) -> Bool {
+        let maxX = min(Renderer.gridSize, x + size)
+        let maxZ = min(Renderer.gridSize, z + size)
+        for zz in z..<maxZ {
+            for xx in x..<maxX where renderer.exploredCells[Renderer.index(x: xx, z: zz)] {
                 return true
             }
         }
@@ -504,7 +534,7 @@ final class WorldLabelView: NSView {
             let border = resource.amount == 0 ? NSColor(white: 0.45, alpha: 1) : Renderer.resourceNSColor(resource.kind)
             drawLabel("\(Renderer.resourceNames[resource.kind]) \(resource.amount)", at: point, border: border)
         }
-        for unit in renderer.units where !unit.enemy && unit.health > 0 && unit.carrying > 0 {
+        for unit in renderer.units where unit.faction == Renderer.playerFaction && unit.health > 0 && unit.carrying > 0 {
             let point = labelPoint(for: unit.position, height: 1.05, viewProjection: viewProjection)
             let name = unit.carryingKind >= 0 ? Renderer.resourceNames[unit.carryingKind] : "ris"
             drawLabel("porta \(unit.carrying) \(name)", at: point, border: .systemYellow)
@@ -654,9 +684,12 @@ final class GameView: MTKView {
         super.updateTrackingAreas()
     }
     override func mouseMoved(with event: NSEvent) {
-        updateCursor(at: convert(event.locationInWindow, from: nil))
+        let point = convert(event.locationInWindow, from: nil)
+        renderer?.updateBuildPreview(at: point, in: bounds.size)
+        updateCursor(at: point)
     }
     override func mouseExited(with event: NSEvent) {
+        renderer?.clearBuildPreview()
         NSCursor.arrow.set()
     }
     func updateCursor(at point: NSPoint) {
@@ -672,6 +705,7 @@ final class GameView: MTKView {
             renderer?.paintMap(at: point, in: bounds.size)
             return
         }
+        renderer?.updateBuildPreview(at: point, in: bounds.size)
         dragStart = point
         dragToggle = event.modifierFlags.contains(.shift)
         selectionBox?.removeFromSuperview(); selectionBox = nil

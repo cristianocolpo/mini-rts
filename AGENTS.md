@@ -8,9 +8,12 @@ The goal is not to create a complete engine.
 The goal is to keep the code extremely small and understandable.
 
 Target:
-- One Swift file for the game logic and rendering setup.
+- A small set of Swift files instead of one huge file.
 - One Metal shader file.
-- Maximum 800 lines of code initially.
+- Target 5-7 Swift files.
+- Hard cap 8 Swift files unless explicitly approved.
+- Prefer Swift files under 700 lines.
+- A Swift file may reach 1000 lines temporarily, but split it before adding unrelated behavior.
 - No ECS framework.
 - No third-party dependencies.
 - No 3D assets.
@@ -21,7 +24,8 @@ Target:
 
 ## Hard rules
 
-- Do not create more files unless explicitly asked.
+- Do not create more files unless the split clearly keeps the project easier to read.
+- Do not create a new file for a tiny helper.
 - Do not add features not requested.
 - Do not introduce architecture patterns unless necessary.
 - Avoid protocols, generics, and complex class hierarchies.
@@ -30,6 +34,26 @@ Target:
 - Prefer simple arrays and structs.
 - Do not optimize prematurely.
 - Never rewrite the whole project unless explicitly asked.
+
+## File organization
+
+- Keep `main.swift` small: app startup and top-level wiring only.
+- Split files by plain responsibility, not architecture pattern.
+- Good split candidates:
+  - model/data structs
+  - simulation/game rules
+  - rendering
+  - input/view UI
+  - debug/stress tests
+- Avoid manager/system/framework naming unless the code already needs it.
+- Keep one Metal shader file unless explicitly asked.
+
+## Codex behavior
+
+- Inspect only the relevant files or symbols before editing.
+- Use `rg` to find code instead of reading the whole project when possible.
+- Keep explanations short: 2-4 bullets after a change.
+- Do not paste large code blocks unless requested.
 
 ## Build commands
 
