@@ -6,7 +6,8 @@ let package = Package(
     targets: [
         .executableTarget(
             name: "MiniRTS",
-            resources: [.process("Shaders.metal")]
+            resources: [.process("Shaders.metal")],
+            linkerSettings: [.linkedFramework("Network"), .linkedLibrary("sqlite3")]
         )
     ]
 )
