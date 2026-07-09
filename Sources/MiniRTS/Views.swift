@@ -4,6 +4,7 @@ import simd
 
 final class FPSGraphView: NSView {
     weak var stats: FPSStats?
+    weak var profiler: FrameProfiler?
     override var isFlipped: Bool { true }
     override func draw(_ dirtyRect: NSRect) {
         guard let stats else { return }
@@ -11,6 +12,7 @@ final class FPSGraphView: NSView {
         bounds.fill()
         drawChart(rect: NSRect(x: 12, y: 20, width: bounds.width - 24, height: 82), title: String(format: "Global   min %.0f   max %.0f   avg %.0f", stats.globalMin, stats.globalMax, stats.globalAvg), min: stats.globalMin, max: stats.globalMax, avg: stats.globalAvg, samples: [])
         drawChart(rect: NSRect(x: 12, y: 122, width: bounds.width - 24, height: 82), title: String(format: "Last 10s  min %.0f   max %.0f   avg %.0f", stats.recentMin, stats.recentMax, stats.recentAvg), min: stats.recentMin, max: stats.recentMax, avg: stats.recentAvg, samples: stats.samples.map { $0.fps })
+        drawProfiler(rect: NSRect(x: 12, y: 226, width: bounds.width - 24, height: bounds.height - 238))
     }
     func drawChart(rect: NSRect, title: String, min: Float, max: Float, avg: Float, samples: [Float]) {
         NSColor.white.setStroke()
@@ -41,6 +43,20 @@ final class FPSGraphView: NSView {
         path.move(to: NSPoint(x: rect.minX, y: y))
         path.line(to: NSPoint(x: rect.maxX, y: y))
         color.withAlphaComponent(0.7).setStroke(); path.stroke()
+    }
+    func drawProfiler(rect: NSRect) {
+        guard let profiler else { return }
+        let rows = profiler.rows()
+        guard !rows.isEmpty else { return }
+        NSColor.white.withAlphaComponent(0.8).setStroke()
+        NSBezierPath(rect: rect).stroke()
+        "CPU ms        last    avg    max".draw(at: NSPoint(x: rect.minX + 6, y: rect.minY + 6), withAttributes: textStyle(.white))
+        for (index, row) in rows.prefix(11).enumerated() {
+            let name = row.name.padding(toLength: 11, withPad: " ", startingAt: 0)
+            let text = String(format: "%@ %5.2f  %5.2f  %5.2f", name, row.lastMs, row.avgMs, row.maxMs)
+            let color = row.lastMs > 2.0 ? NSColor.systemYellow : NSColor(white: 0.82, alpha: 1)
+            text.draw(at: NSPoint(x: rect.minX + 6, y: rect.minY + 24 + CGFloat(index) * 13), withAttributes: textStyle(color))
+        }
     }
     func textStyle(_ color: NSColor) -> [NSAttributedString.Key: Any] {
         [.font: NSFont.monospacedSystemFont(ofSize: 11, weight: .regular), .foregroundColor: color]
@@ -152,10 +168,10 @@ final class UnitSummaryView: NSView {
         NSColor(white: selected || (producing && canProduce) ? 0.20 : 0.12, alpha: canProduce ? 0.92 : 0.46).setFill(); path.fill()
         (selected || (producing && canProduce) ? NSColor.systemYellow : NSColor(white: 0.38, alpha: 1)).withAlphaComponent(canProduce ? 1 : 0.45).setStroke()
         path.lineWidth = selected || (producing && canProduce) ? 2 : 1; path.stroke()
-        Renderer.cardColor(kind).withAlphaComponent(canProduce ? 1 : 0.35).setFill()
+        renderer.unitCardColor(kind).withAlphaComponent(canProduce ? 1 : 0.35).setFill()
         NSBezierPath(roundedRect: NSRect(x: rect.minX + 12, y: rect.minY + 16, width: 26, height: 26), xRadius: 5, yRadius: 5).fill()
         let titleColor = NSColor.white.withAlphaComponent(canProduce ? 1 : 0.45)
-        Renderer.unitNames[kind].draw(at: NSPoint(x: rect.minX + 48, y: rect.minY + 14), withAttributes: textStyle(titleColor, 13, .semibold))
+        renderer.unitName(kind).draw(at: NSPoint(x: rect.minX + 48, y: rect.minY + 14), withAttributes: textStyle(titleColor, 13, .semibold))
         "\(renderer.unitCount(kind: kind))".draw(at: NSPoint(x: rect.maxX - 40, y: rect.minY + 10), withAttributes: textStyle(titleColor, 14, .bold))
         if renderer.selectedBuildingName() != nil {
             drawCostIcons(Renderer.unitCost[kind], at: NSPoint(x: rect.minX + 48, y: rect.minY + 40), alpha: canProduce ? 1 : 0.45)
@@ -194,7 +210,7 @@ final class UnitSummaryView: NSView {
         NSColor(white: 0.12, alpha: 0.95).setFill(); path.fill()
         NSColor.systemYellow.setStroke(); path.lineWidth = 1.5; path.stroke()
         let kind = renderer.buildings[index].kind
-        Renderer.buildingNSColor(kind).setFill()
+        renderer.buildingCardColor(kind).setFill()
         NSBezierPath(roundedRect: NSRect(x: rect.minX + 10, y: rect.minY + 18, width: 34, height: 34), xRadius: 6, yRadius: 6).fill()
         renderer.selectedBuildingTitleText().draw(at: NSPoint(x: rect.minX + 54, y: rect.minY + 9), withAttributes: textStyle(.white, 14, .bold))
         renderer.selectedBuildingHealthText().draw(at: NSPoint(x: rect.minX + 54, y: rect.minY + 29), withAttributes: textStyle(NSColor(white: 0.84, alpha: 1), 11, .regular))
@@ -252,7 +268,7 @@ final class UnitSummaryView: NSView {
             NSColor.systemYellow.withAlphaComponent(slot < queue.count ? 0.9 : 0.35).setStroke()
             NSBezierPath(roundedRect: slotRect, xRadius: 4, yRadius: 4).stroke()
             if slot < queue.count {
-                Renderer.cardColor(queue[slot]).setFill()
+                renderer.unitCardColor(queue[slot]).setFill()
                 NSBezierPath(roundedRect: slotRect.insetBy(dx: 4, dy: 4), xRadius: 3, yRadius: 3).fill()
             }
         }
@@ -327,200 +343,7 @@ final class MiniMapView: NSView {
     override var isFlipped: Bool { true }
     override func hitTest(_ point: NSPoint) -> NSView? { nil }
     override func draw(_ dirtyRect: NSRect) {
-        guard let renderer else { return }
-        NSColor.black.withAlphaComponent(0.58).setFill()
-        NSBezierPath(roundedRect: bounds, xRadius: 8, yRadius: 8).fill()
-        let map = bounds.insetBy(dx: 8, dy: 8)
-        NSColor(white: 0.03, alpha: 1).setFill()
-        NSBezierPath(rect: map).fill()
-        NSGraphicsContext.saveGraphicsState()
-        NSBezierPath(rect: map).addClip()
-        drawTerrain(in: map, renderer: renderer)
-        drawTerrainDetails(renderer, in: map)
-        drawObstacles(renderer.obstacleCells, in: map, renderer: renderer)
-        drawResources(renderer.resourceNodes, in: map, renderer: renderer)
-        drawBuildings(renderer.buildings, in: map, renderer: renderer)
-        drawUnits(renderer.units, in: map, renderer: renderer)
-        if !renderer.mapEditorEnabled { drawFog(renderer, in: map) }
-        drawViewField(renderer, in: map)
-        drawCamera(renderer.cameraCenter, in: map, renderer: renderer)
-        NSGraphicsContext.restoreGraphicsState()
-        NSColor(white: 0.55, alpha: 0.95).setStroke()
-        NSBezierPath(rect: map).stroke()
-    }
-    func drawTerrain(in map: NSRect, renderer: Renderer) {
-        NSColor(red: 0.08, green: 0.15, blue: 0.10, alpha: 1).setFill()
-        fillWorldQuad(minX: -Renderer.terrainHalf, minZ: -Renderer.terrainHalf, maxX: Renderer.terrainHalf, maxZ: Renderer.terrainHalf, in: map, renderer: renderer)
-    }
-    func drawTerrainDetails(_ renderer: Renderer, in map: NSRect) {
-        for cell in 0..<Renderer.cellCount {
-            if renderer.terrainWater[cell] {
-                NSColor.systemBlue.withAlphaComponent(0.82).setFill()
-                fillCells(x: Renderer.cellX(cell), z: Renderer.cellZ(cell), width: 1, height: 1, in: map, renderer: renderer)
-            } else if renderer.terrainHeights[cell] > 0 {
-                let t = CGFloat(renderer.terrainHeights[cell]) / CGFloat(Renderer.terrainMaxHeight)
-                NSColor(red: 0.16 + 0.32 * t, green: 0.30 + 0.25 * t, blue: 0.15 + 0.32 * t, alpha: 1).setFill()
-                fillCells(x: Renderer.cellX(cell), z: Renderer.cellZ(cell), width: 1, height: 1, in: map, renderer: renderer)
-            } else if renderer.terrainHeights[cell] < 0 {
-                NSColor(red: 0.30, green: 0.20, blue: 0.12, alpha: 1).setFill()
-                fillCells(x: Renderer.cellX(cell), z: Renderer.cellZ(cell), width: 1, height: 1, in: map, renderer: renderer)
-            }
-            if renderer.terrainObstacles[cell] > 0 {
-                NSColor(white: 0.72, alpha: 1).setFill()
-                fillCells(x: Renderer.cellX(cell), z: Renderer.cellZ(cell), width: 1, height: 1, in: map, renderer: renderer)
-            }
-        }
-    }
-    func drawObstacles(_ cells: [Int], in map: NSRect, renderer: Renderer) {
-        NSColor(white: 0.22, alpha: 1).setFill()
-        for cell in cells {
-            fillCells(x: Renderer.cellX(cell), z: Renderer.cellZ(cell), width: 1, height: 1, in: map, renderer: renderer)
-        }
-    }
-    func drawBuildings(_ buildings: [Building], in map: NSRect, renderer: Renderer) {
-        for building in buildings where building.health > 0 {
-            let point = mapPoint(building.position, in: map, renderer: renderer)
-            let size: CGFloat = building.selected ? 10 : 8
-            let rect = NSRect(x: point.x - size / 2, y: point.y - size / 2, width: size, height: size)
-            (building.enemy ? NSColor.systemRed : Renderer.buildingNSColor(building.kind)).setFill()
-            NSBezierPath(rect: rect).fill()
-            if building.selected {
-                NSColor.systemYellow.setStroke()
-                NSBezierPath(rect: rect.insetBy(dx: -2, dy: -2)).stroke()
-            }
-        }
-    }
-    func drawResources(_ resources: [ResourceNode], in map: NSRect, renderer: Renderer) {
-        for resource in resources where resource.amount > 0 {
-            let point = mapPoint(resource.position, in: map, renderer: renderer)
-            let rect = NSRect(x: point.x - 3, y: point.y - 3, width: 6, height: 6)
-            Renderer.resourceNSColor(resource.kind).setFill()
-            NSBezierPath(ovalIn: rect).fill()
-        }
-    }
-    func drawUnits(_ units: [Unit], in map: NSRect, renderer: Renderer) {
-        for unit in units where unit.health > 0 && unit.garrisonedIn < 0 {
-            let point = mapPoint(unit.position, in: map, renderer: renderer)
-            let radius: CGFloat = unit.selected ? 3 : 2
-            (unit.enemy ? NSColor.systemRed : Renderer.cardColor(unit.kind)).setFill()
-            NSBezierPath(ovalIn: NSRect(x: point.x - radius, y: point.y - radius, width: radius * 2, height: radius * 2)).fill()
-            if unit.selected {
-                NSColor.systemYellow.setStroke()
-                let outline = NSBezierPath(ovalIn: NSRect(x: point.x - 4, y: point.y - 4, width: 8, height: 8))
-                outline.lineWidth = 1.2
-                outline.stroke()
-            }
-        }
-    }
-    func drawFog(_ renderer: Renderer, in map: NSRect) {
-        guard renderer.visibleCells.count == Renderer.cellCount,
-              renderer.exploredCells.count == Renderer.cellCount else { return }
-        let step = 3
-        NSColor.black.withAlphaComponent(0.72).setFill()
-        for z in stride(from: 0, to: Renderer.gridSize, by: step) {
-            for x in stride(from: 0, to: Renderer.gridSize, by: step) where !blockHasExplored(x: x, z: z, size: step, renderer: renderer) {
-                fillCells(x: x, z: z, width: min(step, Renderer.gridSize - x), height: min(step, Renderer.gridSize - z), in: map, renderer: renderer)
-            }
-        }
-        NSColor.black.withAlphaComponent(0.34).setFill()
-        for z in stride(from: 0, to: Renderer.gridSize, by: step) {
-            for x in stride(from: 0, to: Renderer.gridSize, by: step)
-            where blockHasExplored(x: x, z: z, size: step, renderer: renderer) && !blockHasVisible(x: x, z: z, size: step, renderer: renderer) {
-                fillCells(x: x, z: z, width: min(step, Renderer.gridSize - x), height: min(step, Renderer.gridSize - z), in: map, renderer: renderer)
-            }
-        }
-    }
-    func blockHasVisible(x: Int, z: Int, size: Int, renderer: Renderer) -> Bool {
-        let maxX = min(Renderer.gridSize, x + size)
-        let maxZ = min(Renderer.gridSize, z + size)
-        for zz in z..<maxZ {
-            for xx in x..<maxX where renderer.visibleCells[Renderer.index(x: xx, z: zz)] {
-                return true
-            }
-        }
-        return false
-    }
-    func blockHasExplored(x: Int, z: Int, size: Int, renderer: Renderer) -> Bool {
-        let maxX = min(Renderer.gridSize, x + size)
-        let maxZ = min(Renderer.gridSize, z + size)
-        for zz in z..<maxZ {
-            for xx in x..<maxX where renderer.exploredCells[Renderer.index(x: xx, z: zz)] {
-                return true
-            }
-        }
-        return false
-    }
-    func drawViewField(_ renderer: Renderer, in map: NSRect) {
-        let size = superview?.bounds.size ?? bounds.size
-        guard size.width > 1, size.height > 1 else { return }
-        let basis = renderer.cameraBasis()
-        let viewHeight = renderer.cameraHeight
-        let viewWidth = viewHeight * Float(size.width / size.height)
-        let corners = [
-            SIMD2<Float>(-viewWidth, -viewHeight) * 0.5,
-            SIMD2<Float>(viewWidth, -viewHeight) * 0.5,
-            SIMD2<Float>(viewWidth, viewHeight) * 0.5,
-            SIMD2<Float>(-viewWidth, viewHeight) * 0.5
-        ]
-        let points = corners.compactMap { corner -> NSPoint? in
-            let origin = basis.eye + basis.right * corner.x + basis.up * corner.y
-            guard let hit = renderer.rayHitsPlane(origin: origin, direction: basis.forward) else { return nil }
-            return mapPoint(hit, in: map, renderer: renderer)
-        }
-        guard points.count == 4 else { return }
-        let path = polygon(points)
-        NSColor.systemYellow.withAlphaComponent(0.18).setFill()
-        path.fill()
-        NSColor.systemYellow.withAlphaComponent(0.95).setStroke()
-        path.lineWidth = 1.6
-        path.stroke()
-    }
-    func drawCamera(_ center: SIMD3<Float>, in map: NSRect, renderer: Renderer) {
-        let point = mapPoint(center, in: map, renderer: renderer)
-        let path = NSBezierPath()
-        path.move(to: NSPoint(x: point.x - 5, y: point.y))
-        path.line(to: NSPoint(x: point.x + 5, y: point.y))
-        path.move(to: NSPoint(x: point.x, y: point.y - 5))
-        path.line(to: NSPoint(x: point.x, y: point.y + 5))
-        NSColor.white.withAlphaComponent(0.85).setStroke()
-        path.lineWidth = 1.5
-        path.stroke()
-    }
-    func fillCells(x: Int, z: Int, width: Int, height: Int, in map: NSRect, renderer: Renderer) {
-        let minX = -Renderer.terrainHalf + Float(x) * Renderer.cellSize
-        let minZ = -Renderer.terrainHalf + Float(z) * Renderer.cellSize
-        fillWorldQuad(minX: minX, minZ: minZ, maxX: minX + Float(width) * Renderer.cellSize, maxZ: minZ + Float(height) * Renderer.cellSize, in: map, renderer: renderer)
-    }
-    func fillWorldQuad(minX: Float, minZ: Float, maxX: Float, maxZ: Float, in map: NSRect, renderer: Renderer) {
-        let points = [
-            mapPoint(SIMD3<Float>(minX, 0, minZ), in: map, renderer: renderer),
-            mapPoint(SIMD3<Float>(maxX, 0, minZ), in: map, renderer: renderer),
-            mapPoint(SIMD3<Float>(maxX, 0, maxZ), in: map, renderer: renderer),
-            mapPoint(SIMD3<Float>(minX, 0, maxZ), in: map, renderer: renderer)
-        ]
-        polygon(points).fill()
-    }
-    func polygon(_ points: [NSPoint]) -> NSBezierPath {
-        let path = NSBezierPath()
-        guard let first = points.first else { return path }
-        path.move(to: first)
-        for point in points.dropFirst() { path.line(to: point) }
-        path.close()
-        return path
-    }
-    func mapPoint(_ position: SIMD3<Float>, in map: NSRect, renderer: Renderer) -> NSPoint {
-        let basis = minimapBasis(renderer)
-        let span = Renderer.terrainHalf * 2
-        let x = CGFloat((position.x * basis.right.x + position.z * basis.right.y) / span)
-        let y = CGFloat((position.x * basis.forward.x + position.z * basis.forward.y) / span)
-        return NSPoint(x: map.midX + x * map.width, y: map.midY - y * map.height)
-    }
-    func minimapBasis(_ renderer: Renderer) -> (right: SIMD2<Float>, forward: SIMD2<Float>) {
-        let camera = renderer.cameraBasis()
-        var forward = SIMD2<Float>(camera.forward.x, camera.forward.z)
-        if simd_length(forward) < 0.001 { forward = SIMD2<Float>(0, 1) }
-        forward = simd_normalize(forward)
-        return (SIMD2<Float>(forward.y, -forward.x), forward)
+        // The minimap is drawn by Metal now; this view remains only as a harmless anchor for older dirty calls.
     }
 }
 final class WorldLabelView: NSView {
@@ -529,15 +352,11 @@ final class WorldLabelView: NSView {
     override func draw(_ dirtyRect: NSRect) {
         guard let renderer, bounds.width > 1, bounds.height > 1 else { return }
         let viewProjection = renderer.viewProjection(aspect: Float(bounds.width / bounds.height))
+        let attrs = textStyle(.white)
         for resource in renderer.resourceNodes {
             let point = labelPoint(for: resource.position, height: Renderer.resourceVisualHeight(resource.style) + 0.45, viewProjection: viewProjection)
             let border = resource.amount == 0 ? NSColor(white: 0.45, alpha: 1) : Renderer.resourceNSColor(resource.kind)
-            drawLabel("\(Renderer.resourceNames[resource.kind]) \(resource.amount)", at: point, border: border)
-        }
-        for unit in renderer.units where unit.faction == Renderer.playerFaction && unit.health > 0 && unit.carrying > 0 {
-            let point = labelPoint(for: unit.position, height: 1.05, viewProjection: viewProjection)
-            let name = unit.carryingKind >= 0 ? Renderer.resourceNames[unit.carryingKind] : "ris"
-            drawLabel("porta \(unit.carrying) \(name)", at: point, border: .systemYellow)
+            drawLabel("\(Renderer.resourceNames[resource.kind]) \(resource.amount)", at: point, border: border, attrs: attrs)
         }
         if renderer.mapEditorEnabled { drawEditorHelp(renderer) }
     }
@@ -559,8 +378,9 @@ final class WorldLabelView: NSView {
         let y = CGFloat((clip.y / clip.w + 1) * 0.5) * bounds.height
         return NSPoint(x: x, y: y)
     }
-    func drawLabel(_ text: String, at point: NSPoint, border: NSColor) {
-        let attrs = textStyle(.white)
+    @discardableResult
+    func drawLabel(_ text: String, at point: NSPoint, border: NSColor, attrs: [NSAttributedString.Key: Any]) -> Bool {
+        guard bounds.insetBy(dx: -120, dy: -80).contains(point) else { return false }
         let size = text.size(withAttributes: attrs)
         let rect = NSRect(x: point.x - size.width / 2 - 6, y: point.y + 8, width: size.width + 12, height: size.height + 6)
         NSColor.black.withAlphaComponent(0.62).setFill()
@@ -568,6 +388,7 @@ final class WorldLabelView: NSView {
         border.setStroke()
         NSBezierPath(roundedRect: rect, xRadius: 5, yRadius: 5).stroke()
         text.draw(at: NSPoint(x: rect.minX + 6, y: rect.minY + 3), withAttributes: attrs)
+        return true
     }
     func textStyle(_ color: NSColor) -> [NSAttributedString.Key: Any] {
         [.font: NSFont.monospacedSystemFont(ofSize: 12, weight: .semibold), .foregroundColor: color]

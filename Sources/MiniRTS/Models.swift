@@ -11,9 +11,27 @@ struct Vertex {
         self.color = color
     }
 }
+struct TexturedVertex {
+    var position: SIMD4<Float>
+    var uv: SIMD4<Float>
+    init(_ x: Float, _ y: Float, _ z: Float, _ u: Float, _ v: Float) {
+        self.position = SIMD4<Float>(x, y, z, 1)
+        self.uv = SIMD4<Float>(u, v, 0, 0)
+    }
+}
 struct Uniforms {
     var viewProjection: simd_float4x4
     var offset: SIMD4<Float>
+}
+struct TexturedUniforms {
+    var viewProjection: simd_float4x4
+    var offset: SIMD4<Float>
+    var atlasRect: SIMD4<Float>
+    var tint: SIMD4<Float>
+}
+struct TexturedInstance {
+    var offset: SIMD4<Float>
+    var atlasRect: SIMD4<Float>
 }
 struct Instance {
     var offset: SIMD4<Float>
@@ -64,6 +82,21 @@ struct ResourceNode {
     var kind = 0
     var style = 0
 }
+struct FactionProfile {
+    var name: String
+    var subtitle: String
+    var summary: String
+    var unitNames: [String]
+    var banner: SIMD4<Float>
+    var darkBanner: SIMD4<Float>
+}
+
+struct FlowSignature: Equatable {
+    var goalCount: Int
+    var goalHash: Int
+    var blockedCount: Int
+    var blockedHash: Int
+}
 
 final class FPSStats {
     var lastTime = CACurrentMediaTime()
@@ -99,6 +132,58 @@ final class FPSStats {
         }
         recentAvg = recentTotal / Float(samples.count)
         return dt
+    }
+}
+
+struct FrameProfilerRow {
+    var name: String
+    var lastMs: Double
+    var avgMs: Double
+    var maxMs: Double
+}
+
+final class FrameProfiler {
+    let order = ["frame", "game", "grid", "workers", "production", "enemyAI", "combat", "flow", "pathPlan", "move", "pathPreview", "terrain", "units", "bars", "fog", "minimap", "encode"]
+    var frameStart: Double = 0
+    var current: [String: Double] = [:]
+    var samples: [String: [Double]] = [:]
+    let sampleLimit = 120
+
+    func beginFrame() {
+        frameStart = CACurrentMediaTime()
+        current.removeAll(keepingCapacity: true)
+    }
+
+    func start() -> Double {
+        CACurrentMediaTime()
+    }
+
+    func stop(_ name: String, _ start: Double) {
+        current[name, default: 0] += CACurrentMediaTime() - start
+    }
+
+    func endFrame() {
+        guard frameStart > 0 else { return }
+        current["frame", default: 0] += CACurrentMediaTime() - frameStart
+        for (name, value) in current {
+            var values = samples[name] ?? []
+            values.append(value)
+            if values.count > sampleLimit {
+                values.removeFirst(values.count - sampleLimit)
+            }
+            samples[name] = values
+        }
+        frameStart = 0
+    }
+
+    func rows() -> [FrameProfilerRow] {
+        order.compactMap { name in
+            guard let values = samples[name], let last = values.last else { return nil }
+            let total = values.reduce(0, +)
+            let avg = total / Double(values.count)
+            let maxValue = values.max() ?? last
+            return FrameProfilerRow(name: name, lastMs: last * 1000, avgMs: avg * 1000, maxMs: maxValue * 1000)
+        }
     }
 }
 

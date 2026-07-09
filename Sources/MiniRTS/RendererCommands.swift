@@ -58,6 +58,8 @@ extension Renderer {
             }
         }
         guard changed else { return }
+        terrainBufferDirty = true
+        fogBufferDirty = true
         refreshBlockedCells()
         rebuildFlows()
         updatePathBuffer()
@@ -341,6 +343,7 @@ extension Renderer {
         buildingCells = Renderer.makeBuildingCells(buildings)
         let terrainBlocked = Renderer.makeTerrainBlockedCells(heights: terrainHeights, water: terrainWater, obstacles: terrainObstacles)
         blockedCells = Set(obstacleCells + buildingCells + resourceCells + terrainBlocked)
+        terrainBufferDirty = true
     }
     func buildCellsAreFree(center: Int, occupied: Set<Int>) -> Bool {
         let cells = Renderer.footprintCells(center: center, footprint: Renderer.buildingFootprint)
@@ -546,7 +549,7 @@ extension Renderer {
     }
     func selectedBuildingQueueText() -> String {
         guard let index = selectedBuildingIndex() else { return "" }
-        let queue = buildings[index].productionQueue.map { Renderer.unitNames[$0] }.joined(separator: ", ")
+        let queue = buildings[index].productionQueue.map { unitName($0) }.joined(separator: ", ")
         if queue.isEmpty { return "Coda: -" }
         return String(format: "Coda %.1fs: %@", max(0, buildings[index].productionTimer), queue)
     }
@@ -579,7 +582,7 @@ extension Renderer {
         for unitIndex in buildings[index].garrison where units[unitIndex].health > 0 && units[unitIndex].garrisonedIn == index {
             counts[units[unitIndex].kind] += 1
         }
-        let parts = counts.indices.compactMap { counts[$0] > 0 ? "\(Renderer.unitNames[$0]) \(counts[$0])" : nil }
+        let parts = counts.indices.compactMap { counts[$0] > 0 ? "\(unitName($0)) \(counts[$0])" : nil }
         return parts.isEmpty ? "-" : parts.joined(separator: ", ")
     }
     func buildingAttackPoints(_ index: Int) -> Int {
@@ -743,22 +746,23 @@ extension Renderer {
     }
     func setWorkerGoals(_ workers: [Int], near target: SIMD3<Float>, resource: Int, returning: Bool, reserved: inout Set<Int>) {
         guard !workers.isEmpty else { return }
-        let sorted = workers.sorted { simd_distance(units[$0].position, target) < simd_distance(units[$1].position, target) }
+        let sorted = workers.sorted { distanceSquared(units[$0].position, target) < distanceSquared(units[$1].position, target) }
         let goals = formationGoals(count: sorted.count, target: target, reserved: &reserved)
         guard !goals.isEmpty else { return }
-        let order = nextOrder
-        nextOrder += 1
+        let order = workerOrder(resource: resource, returning: returning)
         for (i, goal) in zip(sorted, goals) {
             startWorkerGoal(i, goal: goal, order: order, resource: resource, returning: returning)
         }
     }
     func sendWorker(_ i: Int, near target: SIMD3<Float>, resource: Int, returning: Bool, reserved: inout Set<Int>) -> Bool {
         guard let goal = nearestFreeCell(to: Renderer.cellFor(target), reserved: reserved) else { return false }
-        let order = nextOrder
-        nextOrder += 1
+        let order = workerOrder(resource: resource, returning: returning)
         startWorkerGoal(i, goal: goal, order: order, resource: resource, returning: returning)
         reserved.insert(goal)
         return true
+    }
+    func workerOrder(resource: Int, returning: Bool) -> Int {
+        -10_000 - resource * 2 - (returning ? 0 : 1)
     }
     func startWorkerGoal(_ i: Int, goal: Int, order: Int, resource: Int, returning: Bool) {
         units[i].goal = goal

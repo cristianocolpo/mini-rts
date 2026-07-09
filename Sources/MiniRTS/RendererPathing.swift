@@ -1,5 +1,6 @@
 import AppKit
 import MetalKit
+import QuartzCore
 import simd
 
 extension Renderer {
@@ -204,33 +205,91 @@ extension Renderer {
     }
     func rebuildFlows() {
         var goalsByOrder: [Int: [Int]] = [:]
-        for unit in units where unit.health > 0 && unit.garrisonedIn < 0 && unit.goal >= 0 { goalsByOrder[unit.order, default: []].append(unit.goal) }
-        flows.removeAll(keepingCapacity: true)
+        for i in liveUnitIndices where units[i].health > 0 && units[i].garrisonedIn < 0 && units[i].goal >= 0 {
+            goalsByOrder[units[i].order, default: []].append(units[i].goal)
+        }
+        let activeOrders = Set(goalsByOrder.keys)
+        for order in Array(flows.keys) where !activeOrders.contains(order) {
+            flows[order] = nil
+            flowSignatures[order] = nil
+        }
+        var blocked = blockedCells
+        for i in liveUnitIndices where units[i].health > 0 && units[i].garrisonedIn < 0 && units[i].goal < 0 {
+            blocked.insert(Renderer.cellFor(units[i].position))
+            if let next = units[i].path.first { blocked.insert(Renderer.cellFor(next)) }
+        }
+        let blockedHash = unorderedCellHash(blocked)
+        let blockedMap = makeBlockedMap(blocked)
         for (order, goals) in goalsByOrder {
-            var blocked = blockedCells
-            for unit in units where unit.health > 0 && unit.garrisonedIn < 0 && unit.goal < 0 {
-                blocked.insert(Renderer.cellFor(unit.position))
-                if let next = unit.path.first { blocked.insert(Renderer.cellFor(next)) }
-            }
-            flows[order] = makeFlow(goals: goals, blocked: blocked)
+            let sortedGoals = goals.sorted()
+            let signature = FlowSignature(
+                goalCount: sortedGoals.count,
+                goalHash: orderedCellHash(sortedGoals),
+                blockedCount: blocked.count,
+                blockedHash: blockedHash
+            )
+            if flowSignatures[order] == signature, flows[order] != nil { continue }
+            flows[order] = makeFlow(goals: sortedGoals, blockedMap: blockedMap)
+            flowSignatures[order] = signature
         }
     }
     func makeFlow(goals: [Int], blocked: Set<Int>) -> [Int] {
+        makeFlow(goals: goals.sorted(), blockedMap: makeBlockedMap(blocked))
+    }
+    func makeBlockedMap(_ blocked: Set<Int>) -> [Bool] {
+        var map = Array(repeating: false, count: Renderer.cellCount)
+        for cell in blocked where cell >= 0 && cell < Renderer.cellCount {
+            map[cell] = true
+        }
+        return map
+    }
+    func orderedCellHash(_ cells: [Int]) -> Int {
+        var hash = 5381
+        for cell in cells {
+            hash = ((hash << 5) &+ hash) ^ cell
+        }
+        return hash
+    }
+    func unorderedCellHash(_ cells: Set<Int>) -> Int {
+        var hash = cells.count
+        for cell in cells {
+            hash &+= (cell &* 1_103_515_245) &+ 12_345
+            hash ^= cell &* 2_654_435_761
+        }
+        return hash
+    }
+    func makeFlow(goals: [Int], blockedMap: [Bool]) -> [Int] {
         var flow = Array(repeating: Int.max, count: Renderer.cellCount)
         var queue: [Int] = []
-        var nexts: [Int] = []
-        nexts.reserveCapacity(8)
+        queue.reserveCapacity(Renderer.cellCount)
         var head = 0
-        for goal in goals where !blocked.contains(goal) { flow[goal] = 0; queue.append(goal) }
+        for goal in goals where goal >= 0 && goal < Renderer.cellCount && !blockedMap[goal] {
+            flow[goal] = 0
+            queue.append(goal)
+        }
         while head < queue.count {
             let current = queue[head]
             head += 1
-            nexts.removeAll(keepingCapacity: true)
-            Renderer.appendOpenNeighbors(of: current, blocked: blocked, to: &nexts)
-            for next in nexts where flow[next] == Int.max {
-                flow[next] = flow[current] + 1
+            let x = current % Renderer.gridSize
+            let z = current / Renderer.gridSize
+            let nextCost = flow[current] + 1
+            func visit(_ next: Int) {
+                guard !blockedMap[next], flow[next] == Int.max else { return }
+                flow[next] = nextCost
                 queue.append(next)
             }
+            let left = current - 1
+            let right = current + 1
+            let down = current - Renderer.gridSize
+            let up = current + Renderer.gridSize
+            if x > 0 { visit(left) }
+            if x < Renderer.gridSize - 1 { visit(right) }
+            if z > 0 { visit(down) }
+            if z < Renderer.gridSize - 1 { visit(up) }
+            if x > 0 && z > 0 && !blockedMap[left] && !blockedMap[down] { visit(down - 1) }
+            if x < Renderer.gridSize - 1 && z > 0 && !blockedMap[right] && !blockedMap[down] { visit(down + 1) }
+            if x > 0 && z < Renderer.gridSize - 1 && !blockedMap[left] && !blockedMap[up] { visit(up - 1) }
+            if x < Renderer.gridSize - 1 && z < Renderer.gridSize - 1 && !blockedMap[right] && !blockedMap[up] { visit(up + 1) }
         }
         return flow
     }
@@ -254,10 +313,34 @@ extension Renderer {
         var bestCost = flow[cell]
         var bestGoalDistance = Int.max
         var nexts: [Int] = []
-        var blocked = blockedCells
-        for (cell, count) in reserved where count > 0 { blocked.insert(cell) }
-        Renderer.appendOpenNeighbors(of: cell, blocked: blocked, to: &nexts)
-        for next in nexts where next != avoid && flow[next] < flow[cell] && reserved[next] == nil {
+        nexts.reserveCapacity(8)
+        let x = Renderer.cellX(cell)
+        let z = Renderer.cellZ(cell)
+        func blockedOrReserved(_ cell: Int) -> Bool {
+            blockedCells.contains(cell) || reserved[cell] != nil
+        }
+        func appendIfOpen(_ cell: Int) {
+            if !blockedOrReserved(cell) { nexts.append(cell) }
+        }
+        if x > 0 { appendIfOpen(Renderer.index(x: x - 1, z: z)) }
+        if x < Renderer.gridSize - 1 { appendIfOpen(Renderer.index(x: x + 1, z: z)) }
+        if z > 0 { appendIfOpen(Renderer.index(x: x, z: z - 1)) }
+        if z < Renderer.gridSize - 1 { appendIfOpen(Renderer.index(x: x, z: z + 1)) }
+        func appendDiagonal(dx: Int, dz: Int) {
+            let nx = x + dx
+            let nz = z + dz
+            guard nx >= 0 && nx < Renderer.gridSize && nz >= 0 && nz < Renderer.gridSize else { return }
+            let horizontal = Renderer.index(x: nx, z: z)
+            let vertical = Renderer.index(x: x, z: nz)
+            let diagonal = Renderer.index(x: nx, z: nz)
+            if blockedOrReserved(horizontal) || blockedOrReserved(vertical) || blockedOrReserved(diagonal) { return }
+            nexts.append(diagonal)
+        }
+        appendDiagonal(dx: -1, dz: -1)
+        appendDiagonal(dx: 1, dz: -1)
+        appendDiagonal(dx: -1, dz: 1)
+        appendDiagonal(dx: 1, dz: 1)
+        for next in nexts where next != avoid && flow[next] < flow[cell] {
             let distance = abs(Renderer.cellX(next) - Renderer.cellX(goal)) + abs(Renderer.cellZ(next) - Renderer.cellZ(goal))
             guard flow[next] < bestCost || (flow[next] == bestCost && distance < bestGoalDistance) else { continue }
             best = next
@@ -295,30 +378,35 @@ extension Renderer {
         }
     }
     func planWaitingUnits() {
-        for i in units.indices where isMobileAlive(i) {
+        for i in liveUnitIndices where isMobileAlive(i) {
             units[i].waitFrames = units[i].goal >= 0 && units[i].path.isEmpty ? units[i].waitFrames + 1 : 0
         }
-        let waiting = units.indices.filter { isMobileAlive($0) && units[$0].goal >= 0 && units[$0].path.isEmpty }.sorted {
-            if units[$0].waitFrames != units[$1].waitFrames { return units[$0].waitFrames > units[$1].waitFrames }
-            return approachCost($0) < approachCost($1)
-        }
+        let waiting = liveUnitIndices
+            .filter { isMobileAlive($0) && units[$0].goal >= 0 && units[$0].path.isEmpty }
+            .map { (index: $0, waitFrames: units[$0].waitFrames, cost: approachCost($0)) }
+            .sorted {
+                if $0.waitFrames != $1.waitFrames { return $0.waitFrames > $1.waitFrames }
+                return $0.cost < $1.cost
+            }
+            .map { $0.index }
         guard !waiting.isEmpty else { return }
         var states: [Int: Int] = [:]
         var edges: [Int: Int] = [:]
         var reservedCells: [Int: Int] = [:]
-        for i in units.indices where units[i].health > 0 && units[i].garrisonedIn < 0 {
+        for i in liveUnitIndices where units[i].health > 0 && units[i].garrisonedIn < 0 {
             let cells = units[i].path.prefix(Renderer.planHorizon).map { Renderer.cellFor($0) }
-            reservePath(unit: units[i], cells: Array(cells), holdFinal: true, states: &states, edges: &edges, delta: 1)
+            reservePath(unit: units[i], cells: cells, holdFinal: true, states: &states, edges: &edges, delta: 1)
             reserve(Renderer.cellFor(units[i].position), in: &reservedCells, delta: 1)
             if let next = units[i].path.first { reserve(Renderer.cellFor(next), in: &reservedCells, delta: 1) }
         }
+        let deadline = CACurrentMediaTime() + Renderer.pathPlanBudgetSeconds
         var fullPlans = 0
         for i in waiting {
             let current = Renderer.cellFor(units[i].position)
             reserve(current, in: &reservedCells, delta: -1)
             reservePath(unit: units[i], cells: [], holdFinal: true, states: &states, edges: &edges, delta: -1)
             var path: [Int] = []
-            if fullPlans < Renderer.maxPlansPerFrame {
+            if fullPlans < Renderer.maxPlansPerFrame && CACurrentMediaTime() < deadline {
                 path = cooperativePath(for: i, states: states, edges: edges, avoidBacktrack: true)
                     ?? cooperativePath(for: i, states: states, edges: edges, avoidBacktrack: false)
                     ?? []
@@ -446,8 +534,9 @@ extension Renderer {
     }
     func updateWorkerGathering(dt: Float) -> Bool {
         var changed = false
-        var reserved = occupiedCells()
-        for i in units.indices where isFriendlyAlive(i) && units[i].resourceTarget >= 0 && units[i].harvestTimer > 0 {
+        var reserved: Set<Int> = []
+        var hasReserved = false
+        for i in liveUnitIndices where isFriendlyAlive(i) && units[i].resourceTarget >= 0 && units[i].harvestTimer > 0 {
             units[i].harvestTimer = max(0, units[i].harvestTimer - dt)
             guard units[i].harvestTimer == 0 else { continue }
             let resource = units[i].resourceTarget
@@ -462,6 +551,10 @@ extension Renderer {
             units[i].carrying = amount
             units[i].carryingKind = resourceNodes[resource].kind
             units[i].returningResource = true
+            if !hasReserved {
+                reserved = occupiedCells()
+                hasReserved = true
+            }
             if let base = basePosition(), sendWorker(i, near: base, resource: resource, returning: true, reserved: &reserved) {
                 changed = true
             } else {
@@ -538,18 +631,19 @@ extension Renderer {
     }
     func updatePathBuffer() {
         var vertices: [Vertex] = []
-        for unit in units where !unit.enemy && unit.health > 0 && unit.selected && unit.goal >= 0 {
+        var previewedUnits = 0
+        for index in liveUnitIndices {
+            let unit = units[index]
+            guard !unit.enemy && unit.health > 0 && unit.selected && unit.goal >= 0 else { continue }
+            guard previewedUnits < Renderer.maxPathPreviewUnits else { break }
+            previewedUnits += 1
             let color = pathColor(for: unit)
-            guard let flow = flows[unit.order] else { continue }
             var points = [unit.position] + unit.path
-            var cell = Renderer.cellFor(points.last ?? unit.position)
-            var limit = 0
-            while flow[cell] > 0 && limit < 260 {
-                guard let next = nextFlowCell(from: cell, reserved: [:], flow: flow, goal: unit.goal, avoid: -1) else { break }
-                points.append(Renderer.cellCenter(next))
-                cell = next
-                limit += 1
+            let goalPoint = Renderer.cellCenter(unit.goal)
+            if distanceSquared(points.last ?? unit.position, goalPoint) > 0.05 {
+                points.append(goalPoint)
             }
+            guard points.count > 1 else { continue }
             for i in 0..<(points.count - 1) {
                 vertices.append(Vertex(points[i].x, 0.06, points[i].z, color))
                 vertices.append(Vertex(points[i + 1].x, 0.06, points[i + 1].z, color))

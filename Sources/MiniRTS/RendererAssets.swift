@@ -10,6 +10,13 @@ extension Renderer {
             Vertex(h, 0, -h, color), Vertex(h, 0, h, color), Vertex(-h, 0, h, color)
         ]
     }
+    static func makeTerrainTileMesh() -> [TexturedVertex] {
+        let h = cellSize * 0.50
+        return [
+            TexturedVertex(-h, 0, -h, 0, 0), TexturedVertex(h, 0, -h, 1, 0), TexturedVertex(-h, 0, h, 0, 1),
+            TexturedVertex(h, 0, -h, 1, 0), TexturedVertex(h, 0, h, 1, 1), TexturedVertex(-h, 0, h, 0, 1)
+        ]
+    }
     static func makeGrid() -> [Vertex] {
         let color = SIMD4<Float>(0.22, 0.32, 0.26, 1)
         var vertices: [Vertex] = []
@@ -48,14 +55,6 @@ extension Renderer {
         v += shiftedBox(halfX: 0.22, halfZ: 0.28, height: 0.34, y: 0, x: 0.20, z: 0.12, top: SIMD4<Float>(0.62, 0.64, 0.70, 1), side: SIMD4<Float>(0.32, 0.34, 0.40, 1))
         v += shiftedBox(halfX: 0.16, halfZ: 0.14, height: 0.22, y: 0, x: 0.02, z: -0.28, top: SIMD4<Float>(0.78, 0.78, 0.82, 1), side: SIMD4<Float>(0.44, 0.44, 0.48, 1))
         return v
-    }
-    static func makeFogCell() -> [Vertex] {
-        let h = cellSize * 0.52
-        let color = SIMD4<Float>(0.01, 0.012, 0.018, 0.76)
-        return [
-            Vertex(-h, 0.10, -h, color), Vertex(h, 0.10, -h, color), Vertex(-h, 0.10, h, color),
-            Vertex(h, 0.10, -h, color), Vertex(h, 0.10, h, color), Vertex(-h, 0.10, h, color)
-        ]
     }
     static func makeUnitMeshes() -> [[Vertex]] {
         [makeWorkerMesh(), makeInfantryMesh(), makeSiegeMesh(), makeSupportMesh()]
@@ -307,6 +306,9 @@ extension Renderer {
     static func clampedUnitKind(_ kind: Int) -> Int {
         max(0, min(unitTypeCount - 1, kind))
     }
+    static func clampedFactionChoice(_ choice: Int) -> Int {
+        max(0, min(factionProfiles.count - 1, choice))
+    }
     static func clampedResourceStyle(_ style: Int) -> Int {
         max(0, min(resourceStyleCount - 1, style))
     }
@@ -330,6 +332,44 @@ extension Renderer {
     static func enemyTint(health: Float) -> SIMD4<Float> {
         let h = max(0.25, health)
         return SIMD4<Float>(0.95 * h, 0.16 * h, 0.12 * h, 1)
+    }
+    static func nsColor(_ color: SIMD4<Float>) -> NSColor {
+        NSColor(red: CGFloat(color.x), green: CGFloat(color.y), blue: CGFloat(color.z), alpha: CGFloat(color.w))
+    }
+    func factionProfile(for faction: Int) -> FactionProfile {
+        isHostileToPlayer(faction) ? enemyFactionProfile : playerFactionProfile
+    }
+    func factionBannerColor(for faction: Int, health: Float = 1) -> SIMD4<Float> {
+        let profile = factionProfile(for: faction)
+        let h = isHostileToPlayer(faction) ? max(0.28, health) : 1
+        return SIMD4<Float>(profile.banner.x * h, profile.banner.y * h, profile.banner.z * h, 1)
+    }
+    func unitName(_ kind: Int) -> String {
+        let clamped = Renderer.clampedUnitKind(kind)
+        return clamped < playerFactionProfile.unitNames.count ? playerFactionProfile.unitNames[clamped] : Renderer.unitNames[clamped]
+    }
+    func unitCardColor(_ kind: Int) -> NSColor {
+        Renderer.nsColor(Renderer.mix(Renderer.unitTopColor(Renderer.clampedUnitKind(kind)), playerFactionProfile.banner, 0.68))
+    }
+    func buildingCardColor(_ kind: Int) -> NSColor {
+        Renderer.nsColor(Renderer.mix(Renderer.buildingColor(kind), playerFactionProfile.banner, 0.45))
+    }
+    func unitTint(for unit: Unit, kind: Int) -> SIMD4<Float> {
+        var color = Renderer.mix(Renderer.unitTopColor(kind), factionBannerColor(for: unit.faction, health: unit.health), 0.68)
+        if unit.carrying > 0 {
+            color = Renderer.mix(color, SIMD4<Float>(1.0, 0.82, 0.20, 1), 0.35)
+        }
+        if unit.selected && !isHostileToPlayer(unit.faction) {
+            color = Renderer.mix(color, SIMD4<Float>(1.0, 0.86, 0.20, 1), 0.35)
+        }
+        return color
+    }
+    func buildingTint(for building: Building) -> SIMD4<Float> {
+        var color = Renderer.mix(Renderer.buildingColor(building.kind), factionBannerColor(for: building.faction, health: building.health), 0.55)
+        if building.selected {
+            color = Renderer.mix(color, SIMD4<Float>(1.0, 0.86, 0.20, 1), 0.35)
+        }
+        return color
     }
     static func mix(_ a: SIMD4<Float>, _ b: SIMD4<Float>, _ t: Float) -> SIMD4<Float> {
         a * (1 - t) + b * t

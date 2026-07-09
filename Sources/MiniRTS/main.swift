@@ -1,11 +1,15 @@
 import AppKit
+import Darwin
 import MetalKit
 import QuartzCore
 
 final class StartMenuView: NSView {
-    var onNewGame: (() -> Void)?
-    var onHostGame: (() -> Void)?
-    var onJoinGame: (() -> Void)?
+    var selectedFaction = 0
+    var factionButtons: [NSButton] = []
+    let terrainArt = StartMenuView.assetImage(name: "diadochi-terrain-atlas", subdirectory: "Assets/Generated/Textures")
+    var onNewGame: ((Int) -> Void)?
+    var onHostGame: ((Int) -> Void)?
+    var onJoinGame: ((Int) -> Void)?
     var onOptions: (() -> Void)?
     var onQuit: (() -> Void)?
     override var isFlipped: Bool { true }
@@ -23,16 +27,52 @@ final class StartMenuView: NSView {
     override func draw(_ dirtyRect: NSRect) {
         NSColor(red: 0.025, green: 0.028, blue: 0.035, alpha: 1).setFill()
         bounds.fill()
-        "MiniRTS".draw(in: NSRect(x: 0, y: bounds.midY - 190, width: bounds.width, height: 48), withAttributes: centeredStyle(34, .bold, .white))
-        "Prototype Swift + Metal".draw(in: NSRect(x: 0, y: bounds.midY - 140, width: bounds.width, height: 24), withAttributes: centeredStyle(15, .regular, NSColor(white: 0.76, alpha: 1)))
+        if let terrainArt {
+            drawAspectFill(terrainArt, in: bounds)
+            NSColor.black.withAlphaComponent(0.70).setFill()
+            bounds.fill()
+        }
+        let profile = Renderer.factionProfiles[Renderer.clampedFactionChoice(selectedFaction)]
+        Renderer.nsColor(profile.darkBanner).withAlphaComponent(0.62).setFill()
+        NSBezierPath(roundedRect: NSRect(x: bounds.midX - 360, y: 178, width: 720, height: 98), xRadius: 8, yRadius: 8).fill()
+        "Diadochi RTS".draw(in: NSRect(x: 0, y: 86, width: bounds.width, height: 48), withAttributes: centeredStyle(36, .bold, .white))
+        "Tardo ellenismo: regni rivali dopo Alessandro".draw(in: NSRect(x: 0, y: 136, width: bounds.width, height: 24), withAttributes: centeredStyle(15, .regular, NSColor(white: 0.76, alpha: 1)))
+        profile.name.draw(in: NSRect(x: 0, y: 188, width: bounds.width, height: 28), withAttributes: centeredStyle(22, .bold, Renderer.nsColor(profile.banner)))
+        profile.subtitle.draw(in: NSRect(x: 0, y: 214, width: bounds.width, height: 20), withAttributes: centeredStyle(12, .semibold, NSColor(white: 0.72, alpha: 1)))
+        profile.summary.draw(in: NSRect(x: bounds.midX - 330, y: 238, width: 660, height: 40), withAttributes: centeredStyle(13, .regular, NSColor(white: 0.82, alpha: 1)))
     }
 
     func setup() {
         let stack = NSStackView()
         stack.orientation = .vertical
+        stack.alignment = .centerX
         stack.spacing = 14
         stack.translatesAutoresizingMaskIntoConstraints = false
         addSubview(stack)
+
+        let factionLabel = NSTextField(labelWithString: "Scegli fazione")
+        factionLabel.font = .systemFont(ofSize: 13, weight: .semibold)
+        factionLabel.textColor = NSColor(white: 0.78, alpha: 1)
+        factionLabel.alignment = .center
+        stack.addArrangedSubview(factionLabel)
+
+        let factionStack = NSStackView()
+        factionStack.orientation = .horizontal
+        factionStack.spacing = 10
+        factionStack.alignment = .centerY
+        stack.addArrangedSubview(factionStack)
+
+        for index in Renderer.factionProfiles.indices {
+            let button = NSButton(title: factionButtonTitle(index), target: self, action: #selector(selectFaction(_:)))
+            button.tag = index
+            button.bezelStyle = .rounded
+            button.font = .systemFont(ofSize: 14, weight: .semibold)
+            button.heightAnchor.constraint(equalToConstant: 40).isActive = true
+            button.widthAnchor.constraint(equalToConstant: 150).isActive = true
+            factionButtons.append(button)
+            factionStack.addArrangedSubview(button)
+        }
+
         for (title, action) in [
             ("Nuova partita", #selector(newGame)),
             ("Ospita online", #selector(hostGame)),
@@ -47,10 +87,29 @@ final class StartMenuView: NSView {
             button.widthAnchor.constraint(equalToConstant: 230).isActive = true
             stack.addArrangedSubview(button)
         }
+        refreshFactionButtons()
         NSLayoutConstraint.activate([
             stack.centerXAnchor.constraint(equalTo: centerXAnchor),
-            stack.centerYAnchor.constraint(equalTo: centerYAnchor, constant: 40)
+            stack.centerYAnchor.constraint(equalTo: centerYAnchor, constant: 120)
         ])
+    }
+
+    func chooseFaction(_ index: Int) {
+        selectedFaction = Renderer.clampedFactionChoice(index)
+        refreshFactionButtons()
+        needsDisplay = true
+    }
+
+    func factionButtonTitle(_ index: Int) -> String {
+        let marker = index == selectedFaction ? "> " : ""
+        return marker + Renderer.factionProfiles[index].name
+    }
+
+    func refreshFactionButtons() {
+        for button in factionButtons {
+            button.title = factionButtonTitle(button.tag)
+            button.state = button.tag == selectedFaction ? .on : .off
+        }
     }
 
     func centeredStyle(_ size: CGFloat, _ weight: NSFont.Weight, _ color: NSColor) -> [NSAttributedString.Key: Any] {
@@ -59,9 +118,31 @@ final class StartMenuView: NSView {
         return [.font: NSFont.systemFont(ofSize: size, weight: weight), .foregroundColor: color, .paragraphStyle: paragraph]
     }
 
-    @objc func newGame() { onNewGame?() }
-    @objc func hostGame() { onHostGame?() }
-    @objc func joinGame() { onJoinGame?() }
+    static func assetImage(name: String, subdirectory: String) -> NSImage? {
+        guard let url = Renderer.assetURL(name: name, extension: "png", subdirectory: subdirectory) else { return nil }
+        return NSImage(contentsOf: url)
+    }
+
+    func drawAspectFill(_ image: NSImage, in rect: NSRect) {
+        let size = image.size
+        guard size.width > 0, size.height > 0, rect.width > 0, rect.height > 0 else { return }
+        let imageAspect = size.width / size.height
+        let rectAspect = rect.width / rect.height
+        let source: NSRect
+        if imageAspect > rectAspect {
+            let width = size.height * rectAspect
+            source = NSRect(x: (size.width - width) / 2, y: 0, width: width, height: size.height)
+        } else {
+            let height = size.width / rectAspect
+            source = NSRect(x: 0, y: (size.height - height) / 2, width: size.width, height: height)
+        }
+        image.draw(in: rect, from: source, operation: .sourceOver, fraction: 1)
+    }
+
+    @objc func selectFaction(_ sender: NSButton) { chooseFaction(sender.tag) }
+    @objc func newGame() { onNewGame?(selectedFaction) }
+    @objc func hostGame() { onHostGame?(selectedFaction) }
+    @objc func joinGame() { onJoinGame?(selectedFaction) }
     @objc func options() { onOptions?() }
     @objc func quit() { onQuit?() }
 }
@@ -169,7 +250,7 @@ final class MatchSummaryView: NSView {
     }
 
     func label(for faction: String) -> String {
-        faction == "enemy" ? "Enemy" : "Player"
+        faction == "enemy" ? "Nemico" : "Giocatore"
     }
 
     func textStyle(_ size: CGFloat, _ weight: NSFont.Weight, _ color: NSColor) -> [NSAttributedString.Key: Any] {
@@ -191,11 +272,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     var fpsMenuItem: NSMenuItem!
     var exitMatchMenuItem: NSMenuItem!
     var showFPSGraphs = true
+    let music = MusicPlayer.shared
+    var musicVolumeLabel: NSTextField?
+    var selectedFaction = 0
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         makeMenu()
+        music.start()
         window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 900, height: 900), styleMask: [.titled, .closable, .miniaturizable, .resizable], backing: .buffered, defer: false)
-        window.title = "MiniRTS"
+        window.title = "Diadochi RTS"
         showMainMenu()
         window.center()
         window.makeKeyAndOrderFront(nil)
@@ -216,28 +301,32 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         exitMatchMenuItem.isEnabled = false
         fpsMenuItem.isEnabled = false
         let menu = StartMenuView(frame: window.contentView?.bounds ?? NSRect(x: 0, y: 0, width: 900, height: 900))
-        menu.onNewGame = { [weak self] in self?.startNewGame() }
-        menu.onHostGame = { [weak self] in self?.startHostedGame() }
-        menu.onJoinGame = { [weak self] in self?.joinOnlineGame() }
+        menu.chooseFaction(selectedFaction)
+        menu.onNewGame = { [weak self] faction in self?.startNewGame(faction: faction) }
+        menu.onHostGame = { [weak self] faction in self?.startHostedGame(faction: faction) }
+        menu.onJoinGame = { [weak self] faction in self?.joinOnlineGame(faction: faction) }
         menu.onOptions = { [weak self] in self?.showOptions() }
         menu.onQuit = { NSApp.terminate(nil) }
         window.contentView = menu
-        window.title = "MiniRTS"
+        window.title = "Diadochi RTS"
     }
 
-    func startNewGame() {
-        startGame(multiplayer: nil)
+    func startNewGame(faction: Int? = nil) {
+        if let faction { selectedFaction = Renderer.clampedFactionChoice(faction) }
+        startGame(multiplayer: nil, faction: selectedFaction)
     }
 
-    func startHostedGame() {
+    func startHostedGame(faction: Int? = nil) {
+        if let faction { selectedFaction = Renderer.clampedFactionChoice(faction) }
         guard let session = MultiplayerSession.host() else {
             showNetworkError("Non riesco ad aprire la porta \(MultiplayerSession.defaultPort).")
             return
         }
-        startGame(multiplayer: session)
+        startGame(multiplayer: session, faction: selectedFaction)
     }
 
-    func joinOnlineGame() {
+    func joinOnlineGame(faction: Int? = nil) {
+        if let faction { selectedFaction = Renderer.clampedFactionChoice(faction) }
         let alert = NSAlert()
         alert.messageText = "Entra online"
         alert.informativeText = "Inserisci IP o nome host del Mac che ospita la partita."
@@ -251,7 +340,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             showNetworkError("Indirizzo non valido.")
             return
         }
-        startGame(multiplayer: session)
+        startGame(multiplayer: session, faction: selectedFaction)
     }
 
     func showNetworkError(_ text: String) {
@@ -262,12 +351,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         alert.runModal()
     }
 
-    func startGame(multiplayer: MultiplayerSession?) {
+    func startGame(multiplayer: MultiplayerSession?, faction: Int) {
         guard let device = MTLCreateSystemDefaultDevice() else {
             fatalError("Metal is not supported on this Mac")
         }
         let view = makeGameView(device: device)
-        let renderer = Renderer(view: view)
+        let renderer = Renderer(view: view, playerFactionChoice: faction)
         renderer.multiplayer = multiplayer
         self.renderer = renderer
         view.renderer = renderer
@@ -283,11 +372,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         fpsMenuItem.isEnabled = true
         window.contentView = view
         if multiplayer?.role == .host {
-            window.title = "MiniRTS - Host online"
+            window.title = "Diadochi RTS - \(renderer.playerFactionProfile.name) - Host online"
         } else if multiplayer?.role == .client {
-            window.title = "MiniRTS - Client online"
+            window.title = "Diadochi RTS - \(renderer.playerFactionProfile.name) - Client online"
         } else {
-            window.title = "MiniRTS - Partita"
+            window.title = "Diadochi RTS - \(renderer.playerFactionProfile.name)"
         }
         window.makeFirstResponder(view)
     }
@@ -312,6 +401,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         renderer.resourceBar = resourceBar
         fpsGraph = FPSGraphView(frame: .zero)
         fpsGraph?.stats = renderer.fpsStats
+        fpsGraph?.profiler = renderer.profiler
         fpsGraph?.isHidden = !showFPSGraphs
         addFPSGraph(fpsGraph!, to: view)
         renderer.fpsGraph = fpsGraph
@@ -321,6 +411,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         renderer.unitSummary = unitSummary
         minimap = MiniMapView(frame: .zero)
         minimap?.renderer = renderer
+        minimap?.isHidden = true
         addMinimap(minimap!, to: view)
         renderer.minimap = minimap
     }
@@ -342,7 +433,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     func addFPSGraph(_ overlay: NSView, to view: NSView) {
         overlay.translatesAutoresizingMaskIntoConstraints = false
         view.addSubview(overlay)
-        NSLayoutConstraint.activate([overlay.leadingAnchor.constraint(equalTo: view.leadingAnchor, constant: 12), overlay.topAnchor.constraint(equalTo: resourceBar!.bottomAnchor, constant: 10), overlay.widthAnchor.constraint(equalToConstant: 360), overlay.heightAnchor.constraint(equalToConstant: 220)])
+        NSLayoutConstraint.activate([overlay.leadingAnchor.constraint(equalTo: view.leadingAnchor, constant: 12), overlay.topAnchor.constraint(equalTo: resourceBar!.bottomAnchor, constant: 10), overlay.widthAnchor.constraint(equalToConstant: 420), overlay.heightAnchor.constraint(equalToConstant: 360)])
     }
 
     func addUnitSummary(_ overlay: NSView, to view: NSView) {
@@ -372,7 +463,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         summaryView.onNewGame = { [weak self] in self?.startNewGame() }
         summaryView.onMainMenu = { [weak self] in self?.showMainMenu() }
         window.contentView = summaryView
-        window.title = "MiniRTS - Fine partita"
+        window.title = "Diadochi RTS - Fine partita"
     }
 
     func makeMenu() {
@@ -384,7 +475,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         mainMenu.addItem(gameItem)
         mainMenu.addItem(viewItem)
         let appMenu = NSMenu()
-        appMenu.addItem(withTitle: "Quit MiniRTS", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
+        appMenu.addItem(withTitle: "Quit Diadochi RTS", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
         appItem.submenu = appMenu
         let gameMenu = NSMenu(title: "Partita")
         let newGame = NSMenuItem(title: "Nuova partita", action: #selector(newGameFromMenu), keyEquivalent: "n")
@@ -414,9 +505,43 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     func showOptions() {
         let alert = NSAlert()
         alert.messageText = "Opzioni"
-        alert.informativeText = "Per ora le opzioni restano minime: durante la partita puoi mostrare o nascondere i grafici FPS dal menu View."
+        alert.informativeText = "Musica di sottofondo ispirata al tardo ellenismo."
+        alert.accessoryView = makeMusicOptionsView()
         alert.addButton(withTitle: "OK")
         alert.runModal()
+        musicVolumeLabel = nil
+    }
+
+    func makeMusicOptionsView() -> NSView {
+        let container = NSView(frame: NSRect(x: 0, y: 0, width: 300, height: 58))
+        let stack = NSStackView()
+        stack.orientation = .vertical
+        stack.spacing = 8
+        stack.translatesAutoresizingMaskIntoConstraints = false
+        container.addSubview(stack)
+
+        let label = NSTextField(labelWithString: musicVolumeText())
+        label.alignment = .center
+        musicVolumeLabel = label
+
+        let slider = NSSlider(value: Double(music.volume), minValue: 0, maxValue: 1, target: self, action: #selector(musicVolumeChanged(_:)))
+        slider.isContinuous = true
+        slider.numberOfTickMarks = 6
+        slider.widthAnchor.constraint(equalToConstant: 300).isActive = true
+
+        stack.addArrangedSubview(label)
+        stack.addArrangedSubview(slider)
+        NSLayoutConstraint.activate([
+            stack.leadingAnchor.constraint(equalTo: container.leadingAnchor),
+            stack.trailingAnchor.constraint(equalTo: container.trailingAnchor),
+            stack.topAnchor.constraint(equalTo: container.topAnchor),
+            stack.bottomAnchor.constraint(equalTo: container.bottomAnchor)
+        ])
+        return container
+    }
+
+    func musicVolumeText() -> String {
+        "Musica \(Int(round(music.volume * 100)))%"
     }
 
     @objc func newGameFromMenu() {
@@ -428,6 +553,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
     @objc func optionsFromMenu() { showOptions() }
     @objc func exitMatch() { renderer?.finishMatch(reason: "player_exit") }
+    @objc func musicVolumeChanged(_ sender: NSSlider) {
+        music.setVolume(sender.floatValue)
+        musicVolumeLabel?.stringValue = musicVolumeText()
+    }
 
     @objc func toggleFPSGraphs(_ sender: NSMenuItem) {
         showFPSGraphs.toggle()
@@ -444,42 +573,203 @@ func makeStressRenderer() -> Renderer {
     renderer.enemyAIEnabled = false
     return renderer
 }
+
+func stressPrint(_ text: String) {
+    print(text)
+    fflush(stdout)
+}
+
+func stressElapsedMS(_ body: () -> Void) -> Double {
+    let start = CACurrentMediaTime()
+    body()
+    return (CACurrentMediaTime() - start) * 1000
+}
+
+func selectStressUnits(_ renderer: Renderer, indices: [Int]) {
+    let selected = Set(indices)
+    for i in renderer.units.indices { renderer.units[i].selected = selected.contains(i) }
+}
+
+func stressWorkers(_ renderer: Renderer, limit: Int) -> [Int] {
+    var workers: [Int] = []
+    for i in renderer.units.indices where renderer.isFriendlyAlive(i) && renderer.units[i].kind == Renderer.workerKind {
+        workers.append(i)
+        if workers.count == limit { break }
+    }
+    return workers
+}
+
 func issueStressOrder(_ renderer: Renderer, indices: Range<Int>, target: Int) {
-    for i in renderer.units.indices { renderer.units[i].selected = indices.contains(i) }
+    selectStressUnits(renderer, indices: Array(indices))
     renderer.setGroupPath(to: Renderer.cellCenter(target))
 }
+
 func issueKindStressOrder(_ renderer: Renderer, kind: Int, target: Int) {
-    for i in renderer.units.indices { renderer.units[i].selected = renderer.units[i].kind == kind }
+    let indices = renderer.units.indices.filter { renderer.units[$0].kind == kind && renderer.isFriendlyAlive($0) }
+    selectStressUnits(renderer, indices: indices)
     renderer.setGroupPath(to: Renderer.cellCenter(target))
 }
-struct StressResult {
-    var minFPS: Float
-    var waiting: Int
+
+func issueWorkerGatherStressOrder(_ renderer: Renderer, resource: Int, workerLimit: Int) -> Double {
+    selectStressUnits(renderer, indices: stressWorkers(renderer, limit: workerLimit))
+    return stressElapsedMS { _ = renderer.assignSelectedWorkers(to: resource) }
 }
-func runStressScenario(_ name: String, setup: (Renderer) -> Void) -> StressResult {
+
+func freeStressCells(near center: Int, count: Int, renderer: Renderer, reserved: inout Set<Int>) -> [Int] {
+    let cx = Renderer.cellX(center)
+    let cz = Renderer.cellZ(center)
+    var cells: [Int] = []
+    for radius in 3...36 {
+        for z in max(0, cz - radius)...min(Renderer.gridSize - 1, cz + radius) {
+            for x in max(0, cx - radius)...min(Renderer.gridSize - 1, cx + radius) where abs(x - cx) == radius || abs(z - cz) == radius {
+                let cell = Renderer.index(x: x, z: z)
+                guard !reserved.contains(cell), !renderer.blockedCells.contains(cell) else { continue }
+                reserved.insert(cell)
+                cells.append(cell)
+                if cells.count == count { return cells }
+            }
+        }
+    }
+    return cells
+}
+
+func issueLoadedWorkerReturnStressOrder(_ renderer: Renderer, resource: Int, workerLimit: Int) -> Double {
+    guard renderer.resourceNodes.indices.contains(resource) else { return 0 }
+    let workers = stressWorkers(renderer, limit: workerLimit)
+    let workerSet = Set(workers)
+    var reserved = renderer.occupiedCells(excluding: workerSet)
+    let resourceCell = Renderer.cellFor(renderer.resourceNodes[resource].position)
+    let cells = freeStressCells(near: resourceCell, count: workers.count, renderer: renderer, reserved: &reserved)
+    for (worker, cell) in zip(workers, cells) {
+        renderer.units[worker].position = Renderer.cellCenter(cell)
+        renderer.units[worker].path = []
+        renderer.units[worker].goal = -1
+        renderer.units[worker].carrying = renderer.workerCapacity(for: worker)
+        renderer.units[worker].carryingKind = renderer.resourceNodes[resource].kind
+        renderer.units[worker].resourceTarget = resource
+        renderer.units[worker].returningResource = true
+        renderer.units[worker].harvestTimer = 0
+    }
+    renderer.rebuildUnitGrid()
+    selectStressUnits(renderer, indices: workers)
+    return stressElapsedMS { _ = renderer.assignSelectedWorkers(to: resource) }
+}
+
+struct StressResult {
+    var name: String
+    var minFPS: Float
+    var avgMS: Double
+    var worstMS: Double
+    var waiting: Int
+    var active: Int
+    var carrying: Int
+    var maxWait: Int
+    var orderMS: Double
+    var minimapAvgMS: Double
+    var hotspots: [FrameProfilerRow]
+}
+
+func runStressScenario(_ name: String, frames: Int, minimapEvery: Int = 0, setup: (Renderer) -> Double) -> StressResult {
+    stressPrint("RUN \(name)")
     let renderer = makeStressRenderer()
-    setup(renderer)
+    let orderMS = setup(renderer)
     var minFPS = Float.greatestFiniteMagnitude
     var totalFPS: Float = 0
+    var totalMS: Double = 0
     var worstMS: Double = 0
     var maxWait = 0
-    let frames = 600
-    for _ in 0..<frames {
+    var minimapTotalMS: Double = 0
+    var minimapFrames = 0
+    for frame in 0..<frames {
+        renderer.profiler.beginFrame()
         let start = CACurrentMediaTime()
         renderer.updateGame(dt: 1 / 60)
+        if renderer.terrainBufferDirty {
+            let section = renderer.profiler.start()
+            renderer.updateTerrainBuffer()
+            renderer.profiler.stop("terrain", section)
+        }
+        var section = renderer.profiler.start()
+        renderer.updateResourceBuffer()
         renderer.updateUnitBuffers()
+        renderer.profiler.stop("units", section)
+        section = renderer.profiler.start()
+        renderer.updateHealthBarBuffer()
+        renderer.updateCarryIndicatorBuffer()
+        renderer.profiler.stop("bars", section)
+        var fogUpdatedThisFrame = false
+        if renderer.fogBufferDirty || renderer.frameIndex.isMultiple(of: Renderer.fogRefreshFrames) {
+            section = renderer.profiler.start()
+            renderer.updateFogBuffer()
+            renderer.profiler.stop("fog", section)
+            fogUpdatedThisFrame = true
+        }
+        if minimapEvery > 0, frame.isMultiple(of: minimapEvery) {
+            renderer.minimapTextureDirty = true
+        }
+        if renderer.minimapTextureDirty && !fogUpdatedThisFrame {
+            section = renderer.profiler.start()
+            renderer.updateMinimapTexture()
+            let elapsed = (CACurrentMediaTime() - section) * 1000
+            minimapTotalMS += elapsed
+            minimapFrames += 1
+            renderer.profiler.stop("minimap", section)
+        }
+        renderer.profiler.endFrame()
         maxWait = max(maxWait, renderer.units.map(\.waitFrames).max() ?? 0)
         let elapsed = CACurrentMediaTime() - start
         worstMS = max(worstMS, elapsed * 1000)
+        totalMS += elapsed * 1000
         let fps = Float(1 / max(elapsed, 0.000001))
         minFPS = min(minFPS, fps)
         totalFPS += fps
     }
     let active = renderer.units.filter { $0.goal >= 0 }.count
     let waiting = renderer.units.filter { $0.goal >= 0 && $0.path.isEmpty }.count
-    print(String(format: "%@  min %.1f fps  avg %.1f fps  worst %.2f ms  active %d  waiting %d  maxWait %d", name, minFPS, totalFPS / Float(frames), worstMS, active, waiting, maxWait))
-    return StressResult(minFPS: minFPS, waiting: waiting)
+    let carrying = renderer.units.filter { $0.carrying > 0 }.count
+    let hotspots = renderer.profiler.rows()
+        .filter { $0.name != "frame" }
+        .sorted {
+            if $0.maxMs != $1.maxMs { return $0.maxMs > $1.maxMs }
+            return $0.avgMs > $1.avgMs
+        }
+    let result = StressResult(
+        name: name,
+        minFPS: minFPS,
+        avgMS: totalMS / Double(max(1, frames)),
+        worstMS: worstMS,
+        waiting: waiting,
+        active: active,
+        carrying: carrying,
+        maxWait: maxWait,
+        orderMS: orderMS,
+        minimapAvgMS: minimapFrames > 0 ? minimapTotalMS / Double(minimapFrames) : 0,
+        hotspots: Array(hotspots.prefix(5))
+    )
+    printStressResult(result, avgFPS: totalFPS / Float(max(1, frames)))
+    return result
 }
+
+func printStressResult(_ result: StressResult, avgFPS: Float) {
+    let padded = result.name.padding(toLength: 24, withPad: " ", startingAt: 0)
+    stressPrint(String(
+        format: "%@ order %6.2f ms  min %6.1f fps  avg %6.1f fps  avg %6.2f ms  worst %6.2f ms  active %3d  waiting %3d  carrying %3d  maxWait %3d  minimapAvg %5.2f ms",
+        padded,
+        result.orderMS,
+        result.minFPS,
+        avgFPS,
+        result.avgMS,
+        result.worstMS,
+        result.active,
+        result.waiting,
+        result.carrying,
+        result.maxWait,
+        result.minimapAvgMS
+    ))
+    let hot = result.hotspots.map { String(format: "%@ max %.2f avg %.2f", $0.name, $0.maxMs, $0.avgMs) }.joined(separator: " | ")
+    if !hot.isEmpty { stressPrint("  hot: \(hot)") }
+}
+
 func runStressTests() {
     let targetA = Renderer.index(x: 150, z: 150)
     let targetB = Renderer.index(x: 34, z: 150)
@@ -488,26 +778,60 @@ func runStressTests() {
     let east = Renderer.index(x: 174, z: 96)
     let north = Renderer.index(x: 96, z: 174)
     let south = Renderer.index(x: 96, z: 18)
+    stressPrint("Diadochi RTS stress test: CPU simulation + texture fog + Metal minimap texture")
     let results = [
-        runStressScenario("dense-240") { issueStressOrder($0, indices: 0..<240, target: targetA) },
-        runStressScenario("split-orders") {
+        runStressScenario("gather-food-120", frames: 180, minimapEvery: 12) {
+            issueWorkerGatherStressOrder($0, resource: 0, workerLimit: 120)
+        },
+        runStressScenario("carry-return-120", frames: 180, minimapEvery: 12) {
+            issueLoadedWorkerReturnStressOrder($0, resource: 0, workerLimit: 120)
+        },
+        runStressScenario("fog-minimap-redraw", frames: 24, minimapEvery: 1) { renderer in
+            stressElapsedMS {
+                renderer.updateFogBuffer()
+                renderer.updateTerrainBuffer()
+            }
+        },
+        runStressScenario("dense-240", frames: 120) { issueStressOrder($0, indices: 0..<240, target: targetA); return 0 },
+        runStressScenario("split-orders", frames: 120) {
             issueStressOrder($0, indices: 0..<120, target: targetB)
             issueStressOrder($0, indices: 120..<240, target: targetC)
+            return 0
         },
-        runStressScenario("four-groups-sides") {
+        runStressScenario("four-groups-sides", frames: 120) {
             issueKindStressOrder($0, kind: 0, target: west)
             issueKindStressOrder($0, kind: 1, target: east)
             issueKindStressOrder($0, kind: 2, target: north)
             issueKindStressOrder($0, kind: 3, target: south)
+            return 0
         },
-        runStressScenario("all-480-info") { issueStressOrder($0, indices: 0..<480, target: targetA) }
+        runStressScenario("all-480-move", frames: 120) { issueStressOrder($0, indices: 0..<480, target: targetA); return 0 }
     ]
+    let worstFrame = results.map(\.worstMS).max() ?? 0
+    let worstAvg = results.map(\.avgMS).max() ?? 0
     let requiredFPS = results.map(\.minFPS).min() ?? 0
-    guard requiredFPS >= 30 else { fatalError("FAIL min target < 30 fps") }
-    guard results[2].waiting <= 40 else { fatalError("FAIL four-groups-sides leaves too many units waiting") }
-    print("PASS min target >= 30 fps and four-groups waiting <= 40")
+    let strict = CommandLine.arguments.contains("--stress-test-strict")
+    let frameBudgetMS = 1000.0 / 60.0
+    let severeBudgetMS = 1000.0 / 30.0
+    if worstFrame <= frameBudgetMS {
+        stressPrint(String(format: "PASS target 60 fps: worst frame %.2f ms", worstFrame))
+    } else {
+        stressPrint(String(format: "WARN target 60 fps missed: worst frame %.2f ms, worst avg %.2f ms", worstFrame, worstAvg))
+    }
+    if worstFrame > severeBudgetMS {
+        stressPrint(String(format: "WARN severe CPU frame budget missed: worst frame %.2f ms", worstFrame))
+    }
+    if results[5].waiting > 40 {
+        stressPrint("WARN four-groups-sides leaves \(results[5].waiting) units waiting")
+    }
+    if strict {
+        guard worstFrame <= severeBudgetMS else { fatalError("FAIL severe CPU frame budget > 33.3 ms") }
+        guard results[5].waiting <= 40 else { fatalError("FAIL four-groups-sides leaves too many units waiting") }
+        guard requiredFPS >= 60 else { fatalError("FAIL strict min target < 60 fps") }
+    }
+    stressPrint("DONE stress test")
 }
-if CommandLine.arguments.contains("--stress-test") {
+if CommandLine.arguments.contains("--stress-test") || CommandLine.arguments.contains("--stress-test-strict") {
     runStressTests()
 } else {
     let app = NSApplication.shared

@@ -394,6 +394,7 @@ extension Renderer {
         }
         for order in Array(flows.keys) where !active.contains(order) {
             flows[order] = nil
+            flowSignatures[order] = nil
         }
     }
 
