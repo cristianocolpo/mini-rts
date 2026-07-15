@@ -3,13 +3,50 @@ import Darwin
 import MetalKit
 import QuartzCore
 
+final class MenuButton: NSButton {
+    var isChosen = false { didSet { needsDisplay = true } }
+    var isPrimary = false { didSet { needsDisplay = true } }
+
+    override func draw(_ dirtyRect: NSRect) {
+        let rect = bounds.insetBy(dx: 1, dy: 1)
+        let pressed = cell?.isHighlighted == true
+        let active = isChosen || isPrimary || pressed
+        let path = NSBezierPath(roundedRect: rect, xRadius: 5, yRadius: 5)
+        let top = active
+            ? NSColor(red: 0.31, green: 0.18, blue: 0.075, alpha: 0.98)
+            : NSColor(red: 0.10, green: 0.095, blue: 0.09, alpha: 0.96)
+        let bottom = active
+            ? NSColor(red: 0.105, green: 0.052, blue: 0.022, alpha: 0.98)
+            : NSColor(red: 0.028, green: 0.03, blue: 0.032, alpha: 0.98)
+        NSGradient(starting: top, ending: bottom)?.draw(in: path, angle: -90)
+        (active ? GUIAtlas.gold : GUIAtlas.bronze).withAlphaComponent(pressed ? 1 : 0.82).setStroke()
+        path.lineWidth = active ? 1.6 : 1
+        path.stroke()
+        NSColor.white.withAlphaComponent(0.07).setStroke()
+        let inner = NSBezierPath(roundedRect: rect.insetBy(dx: 3, dy: 3), xRadius: 3, yRadius: 3)
+        inner.lineWidth = 0.7
+        inner.stroke()
+
+        let paragraph = NSMutableParagraphStyle()
+        paragraph.alignment = .center
+        title.draw(in: bounds.insetBy(dx: 8, dy: (bounds.height - 20) / 2), withAttributes: [
+            .font: font ?? NSFont.systemFont(ofSize: 14, weight: .semibold),
+            .foregroundColor: isEnabled ? NSColor(white: 0.94, alpha: 1) : NSColor(white: 0.5, alpha: 1),
+            .paragraphStyle: paragraph,
+            .kern: 0.35
+        ])
+    }
+}
+
 final class StartMenuView: NSView {
     var selectedFaction = 0
+    var selectedDifficulty = AIDifficulty.medio
     var factionButtons: [NSButton] = []
-    let terrainArt = StartMenuView.assetImage(name: "diadochi-terrain-atlas", subdirectory: "Assets/Generated/Textures")
-    var onNewGame: ((Int) -> Void)?
-    var onHostGame: ((Int) -> Void)?
-    var onJoinGame: ((Int) -> Void)?
+    var difficultyButtons: [NSButton] = []
+    let menuArt = StartMenuView.assetImage(name: "diadochi-main-menu", subdirectory: "Assets/Generated/Menu")
+    var onNewGame: ((Int, AIDifficulty) -> Void)?
+    var onHostGame: ((Int, AIDifficulty) -> Void)?
+    var onJoinGame: ((Int, AIDifficulty) -> Void)?
     var onOptions: (() -> Void)?
     var onQuit: (() -> Void)?
     override var isFlipped: Bool { true }
@@ -27,26 +64,37 @@ final class StartMenuView: NSView {
     override func draw(_ dirtyRect: NSRect) {
         NSColor(red: 0.025, green: 0.028, blue: 0.035, alpha: 1).setFill()
         bounds.fill()
-        if let terrainArt {
-            drawAspectFill(terrainArt, in: bounds)
-            NSColor.black.withAlphaComponent(0.70).setFill()
+        if let menuArt {
+            drawAspectFill(menuArt, in: bounds)
+            NSColor.black.withAlphaComponent(0.30).setFill()
             bounds.fill()
         }
+        NSGradient(
+            colors: [NSColor.black.withAlphaComponent(0.18), NSColor.black.withAlphaComponent(0.58)],
+            atLocations: [0, 1],
+            colorSpace: .deviceRGB
+        )?.draw(in: bounds, angle: -90)
+
         let profile = Renderer.factionProfiles[Renderer.clampedFactionChoice(selectedFaction)]
-        Renderer.nsColor(profile.darkBanner).withAlphaComponent(0.62).setFill()
-        NSBezierPath(roundedRect: NSRect(x: bounds.midX - 360, y: 178, width: 720, height: 98), xRadius: 8, yRadius: 8).fill()
-        "Diadochi RTS".draw(in: NSRect(x: 0, y: 86, width: bounds.width, height: 48), withAttributes: centeredStyle(36, .bold, .white))
-        "Tardo ellenismo: regni rivali dopo Alessandro".draw(in: NSRect(x: 0, y: 136, width: bounds.width, height: 24), withAttributes: centeredStyle(15, .regular, NSColor(white: 0.76, alpha: 1)))
-        profile.name.draw(in: NSRect(x: 0, y: 188, width: bounds.width, height: 28), withAttributes: centeredStyle(22, .bold, Renderer.nsColor(profile.banner)))
-        profile.subtitle.draw(in: NSRect(x: 0, y: 214, width: bounds.width, height: 20), withAttributes: centeredStyle(12, .semibold, NSColor(white: 0.72, alpha: 1)))
-        profile.summary.draw(in: NSRect(x: bounds.midX - 330, y: 238, width: 660, height: 40), withAttributes: centeredStyle(13, .regular, NSColor(white: 0.82, alpha: 1)))
+        let panelWidth = min(760, bounds.width - 48)
+        let profileRect = NSRect(x: bounds.midX - panelWidth / 2, y: 168, width: panelWidth, height: 112)
+        let controlsRect = NSRect(x: bounds.midX - panelWidth / 2, y: 310, width: panelWidth, height: min(450, bounds.height - 330))
+        GUIAtlas.drawCleanPanel(profileRect, alpha: 0.94, accent: Renderer.nsColor(profile.banner))
+        GUIAtlas.drawCleanPanel(controlsRect, alpha: 0.92, accent: GUIAtlas.bronze)
+
+        "DIADOCHI".draw(in: NSRect(x: 0, y: 52, width: bounds.width, height: 58), withAttributes: titleStyle(46, GUIAtlas.gold))
+        "R E G N I   D I   A L E S S A N D R O".draw(in: NSRect(x: 0, y: 111, width: bounds.width, height: 22), withAttributes: centeredStyle(13, .semibold, NSColor(white: 0.86, alpha: 1)))
+        drawTitleOrnament(y: 143)
+        profile.name.uppercased().draw(in: NSRect(x: profileRect.minX + 24, y: 182, width: profileRect.width - 48, height: 28), withAttributes: centeredStyle(21, .bold, Renderer.nsColor(profile.banner)))
+        profile.subtitle.draw(in: NSRect(x: profileRect.minX + 24, y: 212, width: profileRect.width - 48, height: 19), withAttributes: centeredStyle(12, .semibold, NSColor(white: 0.76, alpha: 1)))
+        profile.summary.draw(in: NSRect(x: profileRect.minX + 34, y: 238, width: profileRect.width - 68, height: 34), withAttributes: centeredStyle(12.5, .regular, NSColor(white: 0.86, alpha: 1)))
     }
 
     func setup() {
         let stack = NSStackView()
         stack.orientation = .vertical
         stack.alignment = .centerX
-        stack.spacing = 14
+        stack.spacing = 11
         stack.translatesAutoresizingMaskIntoConstraints = false
         addSubview(stack)
 
@@ -63,35 +111,82 @@ final class StartMenuView: NSView {
         stack.addArrangedSubview(factionStack)
 
         for index in Renderer.factionProfiles.indices {
-            let button = NSButton(title: factionButtonTitle(index), target: self, action: #selector(selectFaction(_:)))
+            let button = MenuButton(title: factionButtonTitle(index), target: self, action: #selector(selectFaction(_:)))
             button.tag = index
-            button.bezelStyle = .rounded
+            button.isBordered = false
             button.font = .systemFont(ofSize: 14, weight: .semibold)
             button.heightAnchor.constraint(equalToConstant: 40).isActive = true
-            button.widthAnchor.constraint(equalToConstant: 150).isActive = true
+            button.widthAnchor.constraint(equalToConstant: 154).isActive = true
             factionButtons.append(button)
             factionStack.addArrangedSubview(button)
         }
 
-        for (title, action) in [
-            ("Nuova partita", #selector(newGame)),
-            ("Ospita online", #selector(hostGame)),
-            ("Entra online", #selector(joinGame)),
-            ("Opzioni", #selector(options)),
-            ("Esci", #selector(quit))
-        ] {
-            let button = NSButton(title: title, target: self, action: action)
-            button.bezelStyle = .rounded
-            button.font = .systemFont(ofSize: 17, weight: .semibold)
-            button.heightAnchor.constraint(equalToConstant: 42).isActive = true
-            button.widthAnchor.constraint(equalToConstant: 230).isActive = true
-            stack.addArrangedSubview(button)
+        let diffLabel = NSTextField(labelWithString: "Difficoltà IA")
+        diffLabel.font = .systemFont(ofSize: 13, weight: .semibold)
+        diffLabel.textColor = NSColor(white: 0.78, alpha: 1)
+        diffLabel.alignment = .center
+        stack.addArrangedSubview(diffLabel)
+
+        let difficultyStack = NSStackView()
+        difficultyStack.orientation = .horizontal
+        difficultyStack.spacing = 10
+        difficultyStack.alignment = .centerY
+        stack.addArrangedSubview(difficultyStack)
+
+        for diff in AIDifficulty.allCases {
+            let button = MenuButton(title: difficultyButtonTitle(diff), target: self, action: #selector(selectDifficulty(_:)))
+            button.tag = diff.rawValue
+            button.isBordered = false
+            button.font = .systemFont(ofSize: 13, weight: .medium)
+            button.heightAnchor.constraint(equalToConstant: 34).isActive = true
+            button.widthAnchor.constraint(equalToConstant: 150).isActive = true
+            difficultyButtons.append(button)
+            difficultyStack.addArrangedSubview(button)
         }
+        refreshDifficultyButtons()
+
+        stack.addArrangedSubview(sectionLabel("Al comando"))
+        let newGameButton = menuButton("NUOVA PARTITA", action: #selector(newGame), width: 310, primary: true)
+        newGameButton.keyEquivalent = "\r"
+        stack.addArrangedSubview(newGameButton)
+
+        let onlineStack = NSStackView()
+        onlineStack.orientation = .horizontal
+        onlineStack.spacing = 10
+        onlineStack.addArrangedSubview(menuButton("Ospita online", action: #selector(hostGame), width: 190))
+        onlineStack.addArrangedSubview(menuButton("Entra online", action: #selector(joinGame), width: 190))
+        stack.addArrangedSubview(onlineStack)
+
+        let secondaryStack = NSStackView()
+        secondaryStack.orientation = .horizontal
+        secondaryStack.spacing = 10
+        secondaryStack.addArrangedSubview(menuButton("Opzioni", action: #selector(options), width: 140, height: 34))
+        secondaryStack.addArrangedSubview(menuButton("Esci", action: #selector(quit), width: 140, height: 34))
+        stack.addArrangedSubview(secondaryStack)
         refreshFactionButtons()
         NSLayoutConstraint.activate([
             stack.centerXAnchor.constraint(equalTo: centerXAnchor),
-            stack.centerYAnchor.constraint(equalTo: centerYAnchor, constant: 120)
+            stack.topAnchor.constraint(equalTo: topAnchor, constant: 330),
+            stack.bottomAnchor.constraint(lessThanOrEqualTo: bottomAnchor, constant: -26)
         ])
+    }
+
+    func sectionLabel(_ title: String) -> NSTextField {
+        let label = NSTextField(labelWithString: title.uppercased())
+        label.font = .systemFont(ofSize: 10, weight: .bold)
+        label.textColor = GUIAtlas.bronze
+        label.alignment = .center
+        return label
+    }
+
+    func menuButton(_ title: String, action: Selector, width: CGFloat, height: CGFloat = 42, primary: Bool = false) -> MenuButton {
+        let button = MenuButton(title: title, target: self, action: action)
+        button.isBordered = false
+        button.isPrimary = primary
+        button.font = .systemFont(ofSize: primary ? 16 : 14, weight: .semibold)
+        button.widthAnchor.constraint(equalToConstant: width).isActive = true
+        button.heightAnchor.constraint(equalToConstant: height).isActive = true
+        return button
     }
 
     func chooseFaction(_ index: Int) {
@@ -101,21 +196,67 @@ final class StartMenuView: NSView {
     }
 
     func factionButtonTitle(_ index: Int) -> String {
-        let marker = index == selectedFaction ? "> " : ""
-        return marker + Renderer.factionProfiles[index].name
+        Renderer.factionProfiles[index].name
     }
 
     func refreshFactionButtons() {
         for button in factionButtons {
             button.title = factionButtonTitle(button.tag)
             button.state = button.tag == selectedFaction ? .on : .off
+            (button as? MenuButton)?.isChosen = button.tag == selectedFaction
         }
+    }
+
+    func difficultyButtonTitle(_ diff: AIDifficulty) -> String {
+        diff.label
+    }
+
+    func refreshDifficultyButtons() {
+        for button in difficultyButtons {
+            guard let diff = AIDifficulty(rawValue: button.tag) else { continue }
+            button.title = difficultyButtonTitle(diff)
+            button.state = diff == selectedDifficulty ? .on : .off
+            (button as? MenuButton)?.isChosen = diff == selectedDifficulty
+        }
+    }
+
+    @objc func selectDifficulty(_ sender: NSButton) {
+        guard let diff = AIDifficulty(rawValue: sender.tag) else { return }
+        selectedDifficulty = diff
+        refreshDifficultyButtons()
     }
 
     func centeredStyle(_ size: CGFloat, _ weight: NSFont.Weight, _ color: NSColor) -> [NSAttributedString.Key: Any] {
         let paragraph = NSMutableParagraphStyle()
         paragraph.alignment = .center
         return [.font: NSFont.systemFont(ofSize: size, weight: weight), .foregroundColor: color, .paragraphStyle: paragraph]
+    }
+
+    func titleStyle(_ size: CGFloat, _ color: NSColor) -> [NSAttributedString.Key: Any] {
+        var style = centeredStyle(size, .bold, color)
+        style[.font] = NSFont(name: "Palatino-Bold", size: size) ?? NSFont.systemFont(ofSize: size, weight: .bold)
+        style[.kern] = 5.5
+        return style
+    }
+
+    func drawTitleOrnament(y: CGFloat) {
+        let width = min(250, bounds.width * 0.28)
+        for direction: CGFloat in [-1, 1] {
+            let line = NSBezierPath()
+            line.move(to: NSPoint(x: bounds.midX + direction * 18, y: y))
+            line.line(to: NSPoint(x: bounds.midX + direction * width, y: y))
+            GUIAtlas.bronze.withAlphaComponent(0.72).setStroke()
+            line.lineWidth = 1
+            line.stroke()
+        }
+        GUIAtlas.gold.setFill()
+        let diamond = NSBezierPath()
+        diamond.move(to: NSPoint(x: bounds.midX, y: y - 5))
+        diamond.line(to: NSPoint(x: bounds.midX + 6, y: y))
+        diamond.line(to: NSPoint(x: bounds.midX, y: y + 5))
+        diamond.line(to: NSPoint(x: bounds.midX - 6, y: y))
+        diamond.close()
+        diamond.fill()
     }
 
     static func assetImage(name: String, subdirectory: String) -> NSImage? {
@@ -136,13 +277,20 @@ final class StartMenuView: NSView {
             let height = size.width / rectAspect
             source = NSRect(x: 0, y: (size.height - height) / 2, width: size.width, height: height)
         }
-        image.draw(in: rect, from: source, operation: .sourceOver, fraction: 1)
+        image.draw(
+            in: rect,
+            from: source,
+            operation: .sourceOver,
+            fraction: 1,
+            respectFlipped: true,
+            hints: [.interpolation: NSImageInterpolation.high]
+        )
     }
 
     @objc func selectFaction(_ sender: NSButton) { chooseFaction(sender.tag) }
-    @objc func newGame() { onNewGame?(selectedFaction) }
-    @objc func hostGame() { onHostGame?(selectedFaction) }
-    @objc func joinGame() { onJoinGame?(selectedFaction) }
+    @objc func newGame() { onNewGame?(selectedFaction, selectedDifficulty) }
+    @objc func hostGame() { onHostGame?(selectedFaction, selectedDifficulty) }
+    @objc func joinGame() { onJoinGame?(selectedFaction, selectedDifficulty) }
     @objc func options() { onOptions?() }
     @objc func quit() { onQuit?() }
 }
@@ -197,10 +345,11 @@ final class MatchSummaryView: NSView {
 
     func drawChart(title: String, metric: String, rect: NSRect) {
         title.draw(at: NSPoint(x: rect.minX, y: rect.minY - 20), withAttributes: textStyle(12, .semibold, .white))
-        NSColor(white: 0.16, alpha: 1).setFill()
-        NSBezierPath(roundedRect: rect, xRadius: 6, yRadius: 6).fill()
-        NSColor(white: 0.36, alpha: 1).setStroke()
-        NSBezierPath(roundedRect: rect, xRadius: 6, yRadius: 6).stroke()
+        GUIAtlas.draw(.parchmentPanel, in: rect, alpha: 0.72)
+        NSColor.black.withAlphaComponent(0.34).setFill()
+        NSBezierPath(roundedRect: rect.insetBy(dx: 4, dy: 4), xRadius: 5, yRadius: 5).fill()
+        NSColor(white: 0.54, alpha: 0.88).setStroke()
+        NSBezierPath(roundedRect: rect.insetBy(dx: 0.5, dy: 0.5), xRadius: 6, yRadius: 6).stroke()
         let factions = metric == "explored" ? ["player"] : ["player", "enemy"]
         let maxTime = max(1, summary.samples.map(\.time).max() ?? 1)
         let top = max(1, factions.flatMap { samples(for: $0).map { value($0, metric: metric) } }.max() ?? 1)
@@ -271,10 +420,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     var worldLabels: WorldLabelView?
     var fpsMenuItem: NSMenuItem!
     var exitMatchMenuItem: NSMenuItem!
-    var showFPSGraphs = true
+    var cheatConsoleMenuItem: NSMenuItem!
+    var showFPSGraphs = false
     let music = MusicPlayer.shared
     var musicVolumeLabel: NSTextField?
+    var musicTrackLabel: NSTextField?
     var selectedFaction = 0
+    var selectedDifficulty = AIDifficulty.medio
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         makeMenu()
@@ -299,37 +451,43 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         minimap = nil
         worldLabels = nil
         exitMatchMenuItem.isEnabled = false
+        cheatConsoleMenuItem.isEnabled = false
         fpsMenuItem.isEnabled = false
         let menu = StartMenuView(frame: window.contentView?.bounds ?? NSRect(x: 0, y: 0, width: 900, height: 900))
         menu.chooseFaction(selectedFaction)
-        menu.onNewGame = { [weak self] faction in self?.startNewGame(faction: faction) }
-        menu.onHostGame = { [weak self] faction in self?.startHostedGame(faction: faction) }
-        menu.onJoinGame = { [weak self] faction in self?.joinOnlineGame(faction: faction) }
+        menu.selectedDifficulty = selectedDifficulty
+        menu.refreshDifficultyButtons()
+        menu.onNewGame = { [weak self] faction, difficulty in self?.startNewGame(faction: faction, difficulty: difficulty) }
+        menu.onHostGame = { [weak self] faction, difficulty in self?.startHostedGame(faction: faction, difficulty: difficulty) }
+        menu.onJoinGame = { [weak self] faction, difficulty in self?.joinOnlineGame(faction: faction, difficulty: difficulty) }
         menu.onOptions = { [weak self] in self?.showOptions() }
         menu.onQuit = { NSApp.terminate(nil) }
         window.contentView = menu
         window.title = "Diadochi RTS"
     }
 
-    func startNewGame(faction: Int? = nil) {
+    func startNewGame(faction: Int? = nil, difficulty: AIDifficulty = .medio) {
         if let faction { selectedFaction = Renderer.clampedFactionChoice(faction) }
-        startGame(multiplayer: nil, faction: selectedFaction)
+        selectedDifficulty = difficulty
+        startGame(multiplayer: nil, faction: selectedFaction, difficulty: selectedDifficulty)
     }
 
-    func startHostedGame(faction: Int? = nil) {
+    func startHostedGame(faction: Int? = nil, difficulty: AIDifficulty = .medio) {
         if let faction { selectedFaction = Renderer.clampedFactionChoice(faction) }
+        selectedDifficulty = difficulty
         guard let session = MultiplayerSession.host() else {
             showNetworkError("Non riesco ad aprire la porta \(MultiplayerSession.defaultPort).")
             return
         }
-        startGame(multiplayer: session, faction: selectedFaction)
+        startGame(multiplayer: session, faction: selectedFaction, difficulty: selectedDifficulty)
     }
 
-    func joinOnlineGame(faction: Int? = nil) {
+    func joinOnlineGame(faction: Int? = nil, difficulty: AIDifficulty = .medio) {
         if let faction { selectedFaction = Renderer.clampedFactionChoice(faction) }
+        selectedDifficulty = difficulty
         let alert = NSAlert()
         alert.messageText = "Entra online"
-        alert.informativeText = "Inserisci IP o nome host del Mac che ospita la partita."
+        alert.informativeText = "Inserisci IP o nome del computer che ospita la partita."
         let field = NSTextField(frame: NSRect(x: 0, y: 0, width: 260, height: 24))
         field.stringValue = "127.0.0.1"
         alert.accessoryView = field
@@ -340,7 +498,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             showNetworkError("Indirizzo non valido.")
             return
         }
-        startGame(multiplayer: session, faction: selectedFaction)
+        startGame(multiplayer: session, faction: selectedFaction, difficulty: selectedDifficulty)
     }
 
     func showNetworkError(_ text: String) {
@@ -351,12 +509,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         alert.runModal()
     }
 
-    func startGame(multiplayer: MultiplayerSession?, faction: Int) {
+    func startGame(multiplayer: MultiplayerSession?, faction: Int, difficulty: AIDifficulty = .medio) {
         guard let device = MTLCreateSystemDefaultDevice() else {
             fatalError("Metal is not supported on this Mac")
         }
         let view = makeGameView(device: device)
         let renderer = Renderer(view: view, playerFactionChoice: faction)
+        renderer.aiDifficulty = difficulty
+        renderer.factionResourceStock[Renderer.firstEnemyFaction] = Renderer.enemyStartingResources.map { Int(Float($0) * difficulty.startingResourcesMultiplier) }
+        renderer.factionPopulationCaps[Renderer.firstEnemyFaction] = difficulty.startingPopulationCap
+        renderer.enemyAttackTimer = difficulty.attackDelay
+        renderer.enemyAI.thinkTimer = difficulty.thinkInterval
         renderer.multiplayer = multiplayer
         self.renderer = renderer
         view.renderer = renderer
@@ -369,6 +532,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             renderer.startMatchLogging(MatchLogger())
         }
         exitMatchMenuItem.isEnabled = true
+        cheatConsoleMenuItem.isEnabled = true
         fpsMenuItem.isEnabled = true
         window.contentView = view
         if multiplayer?.role == .host {
@@ -386,6 +550,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         view.clearColor = MTLClearColor(red: 0.025, green: 0.028, blue: 0.035, alpha: 1)
         view.colorPixelFormat = .bgra8Unorm
         view.depthStencilPixelFormat = .depth32Float
+        view.depthStencilStorageMode = device.supportsFamily(.apple7) ? .memoryless : .private
         view.preferredFramesPerSecond = 60
         return view
     }
@@ -411,7 +576,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         renderer.unitSummary = unitSummary
         minimap = MiniMapView(frame: .zero)
         minimap?.renderer = renderer
-        minimap?.isHidden = true
+        minimap?.isHidden = false
         addMinimap(minimap!, to: view)
         renderer.minimap = minimap
     }
@@ -427,7 +592,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         view.addSubview(overlay)
         let width = overlay.widthAnchor.constraint(equalToConstant: 860)
         width.priority = .defaultHigh
-        NSLayoutConstraint.activate([overlay.leadingAnchor.constraint(equalTo: view.leadingAnchor, constant: 14), overlay.topAnchor.constraint(equalTo: view.topAnchor, constant: 14), overlay.heightAnchor.constraint(equalToConstant: 54), width, overlay.trailingAnchor.constraint(lessThanOrEqualTo: view.trailingAnchor, constant: -14)])
+        NSLayoutConstraint.activate([overlay.leadingAnchor.constraint(equalTo: view.leadingAnchor, constant: 14), overlay.topAnchor.constraint(equalTo: view.topAnchor, constant: 14), overlay.heightAnchor.constraint(equalToConstant: 54), width, overlay.trailingAnchor.constraint(lessThanOrEqualTo: view.trailingAnchor, constant: -212)])
     }
 
     func addFPSGraph(_ overlay: NSView, to view: NSView) {
@@ -439,13 +604,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     func addUnitSummary(_ overlay: NSView, to view: NSView) {
         overlay.translatesAutoresizingMaskIntoConstraints = false
         view.addSubview(overlay)
-        NSLayoutConstraint.activate([overlay.leadingAnchor.constraint(equalTo: view.leadingAnchor, constant: 14), overlay.trailingAnchor.constraint(equalTo: view.trailingAnchor, constant: -14), overlay.bottomAnchor.constraint(equalTo: view.bottomAnchor, constant: -14), overlay.heightAnchor.constraint(equalToConstant: 156)])
+        NSLayoutConstraint.activate([overlay.leadingAnchor.constraint(equalTo: view.leadingAnchor, constant: 14), overlay.trailingAnchor.constraint(equalTo: view.trailingAnchor, constant: -14), overlay.bottomAnchor.constraint(equalTo: view.bottomAnchor, constant: -14), overlay.heightAnchor.constraint(equalToConstant: 220)])
     }
 
     func addMinimap(_ overlay: NSView, to view: NSView) {
         overlay.translatesAutoresizingMaskIntoConstraints = false
         view.addSubview(overlay)
-        NSLayoutConstraint.activate([overlay.trailingAnchor.constraint(equalTo: view.trailingAnchor, constant: -14), overlay.bottomAnchor.constraint(equalTo: unitSummary!.topAnchor, constant: -12), overlay.widthAnchor.constraint(equalToConstant: 184), overlay.heightAnchor.constraint(equalToConstant: 184)])
+        NSLayoutConstraint.activate([overlay.trailingAnchor.constraint(equalTo: view.trailingAnchor, constant: -14), overlay.topAnchor.constraint(equalTo: view.topAnchor, constant: 14), overlay.widthAnchor.constraint(equalToConstant: 184), overlay.heightAnchor.constraint(equalToConstant: 184)])
     }
 
     func showMatchSummary(_ summary: MatchSummary) {
@@ -458,9 +623,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         minimap = nil
         worldLabels = nil
         exitMatchMenuItem.isEnabled = false
+        cheatConsoleMenuItem.isEnabled = false
         fpsMenuItem.isEnabled = false
         let summaryView = MatchSummaryView(summary: summary)
-        summaryView.onNewGame = { [weak self] in self?.startNewGame() }
+        summaryView.onNewGame = { [weak self] in self?.startNewGame(difficulty: self?.selectedDifficulty ?? .medio) }
         summaryView.onMainMenu = { [weak self] in self?.showMainMenu() }
         window.contentView = summaryView
         window.title = "Diadochi RTS - Fine partita"
@@ -489,12 +655,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         exitMatchMenuItem.target = self
         exitMatchMenuItem.isEnabled = false
         gameMenu.addItem(exitMatchMenuItem)
+        cheatConsoleMenuItem = NSMenuItem(title: "Console cheat", action: #selector(toggleCheatConsoleFromMenu), keyEquivalent: "")
+        cheatConsoleMenuItem.target = self
+        cheatConsoleMenuItem.isEnabled = false
+        gameMenu.addItem(cheatConsoleMenuItem)
         gameItem.title = "Partita"
         gameItem.submenu = gameMenu
         let viewMenu = NSMenu(title: "View")
         fpsMenuItem = NSMenuItem(title: "FPS Graphs", action: #selector(toggleFPSGraphs(_:)), keyEquivalent: "f")
         fpsMenuItem.target = self
-        fpsMenuItem.state = .on
+        fpsMenuItem.state = .off
         fpsMenuItem.isEnabled = false
         viewMenu.addItem(fpsMenuItem)
         viewItem.title = "View"
@@ -505,18 +675,19 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     func showOptions() {
         let alert = NSAlert()
         alert.messageText = "Opzioni"
-        alert.informativeText = "Musica di sottofondo ispirata al tardo ellenismo."
+        alert.informativeText = ""
         alert.accessoryView = makeMusicOptionsView()
         alert.addButton(withTitle: "OK")
         alert.runModal()
         musicVolumeLabel = nil
+        musicTrackLabel = nil
     }
 
     func makeMusicOptionsView() -> NSView {
-        let container = NSView(frame: NSRect(x: 0, y: 0, width: 300, height: 58))
+        let container = NSView(frame: NSRect(x: 0, y: 0, width: 340, height: music.hasPlaylist ? 120 : 58))
         let stack = NSStackView()
         stack.orientation = .vertical
-        stack.spacing = 8
+        stack.spacing = 6
         stack.translatesAutoresizingMaskIntoConstraints = false
         container.addSubview(stack)
 
@@ -531,6 +702,32 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
         stack.addArrangedSubview(label)
         stack.addArrangedSubview(slider)
+
+        if music.hasPlaylist {
+            let trackLabel = NSTextField(labelWithString: music.currentTrackName)
+            trackLabel.alignment = .center
+            trackLabel.font = .systemFont(ofSize: 11, weight: .medium)
+            trackLabel.textColor = NSColor(white: 0.7, alpha: 1)
+            musicTrackLabel = trackLabel
+            stack.addArrangedSubview(trackLabel)
+
+            let buttonStack = NSStackView()
+            buttonStack.orientation = .horizontal
+            buttonStack.spacing = 12
+            buttonStack.alignment = .centerY
+            buttonStack.distribution = .equalCentering
+
+            let prev = NSButton(title: "⏮ Precedente", target: self, action: #selector(musicPrevTrack))
+            prev.bezelStyle = .rounded
+            prev.font = .systemFont(ofSize: 11)
+            let next = NSButton(title: "Successiva ⏭", target: self, action: #selector(musicNextTrack))
+            next.bezelStyle = .rounded
+            next.font = .systemFont(ofSize: 11)
+            buttonStack.addArrangedSubview(prev)
+            buttonStack.addArrangedSubview(next)
+            stack.addArrangedSubview(buttonStack)
+        }
+
         NSLayoutConstraint.activate([
             stack.leadingAnchor.constraint(equalTo: container.leadingAnchor),
             stack.trailingAnchor.constraint(equalTo: container.trailingAnchor),
@@ -546,16 +743,28 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     @objc func newGameFromMenu() {
         guard let renderer, !renderer.matchFinished else {
-            startNewGame()
+            startNewGame(difficulty: selectedDifficulty)
             return
         }
         renderer.finishMatch(reason: "player_exit")
     }
     @objc func optionsFromMenu() { showOptions() }
     @objc func exitMatch() { renderer?.finishMatch(reason: "player_exit") }
+    @objc func toggleCheatConsoleFromMenu() {
+        guard let gameView = window.contentView as? GameView else { return }
+        gameView.toggleCheatConsole()
+    }
     @objc func musicVolumeChanged(_ sender: NSSlider) {
         music.setVolume(sender.floatValue)
         musicVolumeLabel?.stringValue = musicVolumeText()
+    }
+    @objc func musicNextTrack() {
+        music.skipToNext()
+        musicTrackLabel?.stringValue = music.currentTrackName
+    }
+    @objc func musicPrevTrack() {
+        music.skipToPrevious()
+        musicTrackLabel?.stringValue = music.currentTrackName
     }
 
     @objc func toggleFPSGraphs(_ sender: NSMenuItem) {

@@ -16,6 +16,8 @@ extension Renderer {
     func rebuildUnitGrid() {
         for i in unitGridBuckets.indices {
             unitGridBuckets[i].removeAll(keepingCapacity: true)
+            friendlyUnitGridBuckets[i].removeAll(keepingCapacity: true)
+            hostileUnitGridBuckets[i].removeAll(keepingCapacity: true)
         }
         liveUnitIndices.removeAll(keepingCapacity: true)
         friendlyLiveUnitIndices.removeAll(keepingCapacity: true)
@@ -25,22 +27,35 @@ extension Renderer {
             let bucket = Renderer.unitGridBucket(for: Renderer.cellFor(units[i].position))
             unitGridBuckets[bucket].append(i)
             if isHostileToPlayer(units[i].faction) {
+                hostileUnitGridBuckets[bucket].append(i)
                 hostileLiveUnitIndices.append(i)
             } else {
+                friendlyUnitGridBuckets[bucket].append(i)
                 friendlyLiveUnitIndices.append(i)
             }
         }
     }
-    func forUnitIndices(near position: SIMD3<Float>, range: Float, _ visit: (Int) -> Void) {
+    func forUnitIndices(
+        near position: SIMD3<Float>,
+        range: Float,
+        hostileToPlayer: Bool? = nil,
+        _ visit: (Int) -> Void
+    ) {
         let center = Renderer.cellFor(position)
         let radius = Int(ceil(range / Renderer.cellSize))
         let minX = max(0, (Renderer.cellX(center) - radius) / Renderer.unitGridCellSpan)
         let maxX = min(Renderer.unitGridSize - 1, (Renderer.cellX(center) + radius) / Renderer.unitGridCellSpan)
         let minZ = max(0, (Renderer.cellZ(center) - radius) / Renderer.unitGridCellSpan)
         let maxZ = min(Renderer.unitGridSize - 1, (Renderer.cellZ(center) + radius) / Renderer.unitGridCellSpan)
+        let buckets: [[Int]]
+        if let hostileToPlayer {
+            buckets = hostileToPlayer ? hostileUnitGridBuckets : friendlyUnitGridBuckets
+        } else {
+            buckets = unitGridBuckets
+        }
         for z in minZ...maxZ {
             for x in minX...maxX {
-                for index in unitGridBuckets[z * Renderer.unitGridSize + x] {
+                for index in buckets[z * Renderer.unitGridSize + x] {
                     visit(index)
                 }
             }
@@ -50,68 +65,299 @@ extension Renderer {
         if unit.attackMove { return SIMD4<Float>(1.0, 0.45, 0.18, 1) }
         if unit.patrolEnd >= 0 { return SIMD4<Float>(0.74, 0.50, 1.0, 1) }
         if unit.resourceTarget >= 0 { return unit.returningResource ? SIMD4<Float>(1.0, 0.82, 0.20, 1) : SIMD4<Float>(0.20, 0.95, 0.78, 1) }
+        if unit.workBuilding >= 0 { return SIMD4<Float>(0.20, 0.95, 0.78, 1) }
         if unit.garrisonTarget >= 0 { return SIMD4<Float>(0.36, 0.70, 1.0, 1) }
         return SIMD4<Float>(1.0, 0.9, 0.25, 1)
     }
-    func updateUnitBuffers() {
+    func updateUnitBuffers(viewProjection: simd_float4x4? = nil, aspect: Float = 1) {
         for kind in unitInstancesByKind.indices {
             unitInstancesByKind[kind].removeAll(keepingCapacity: true)
         }
         for index in liveUnitIndices {
+            guard units[index].health > 0 && units[index].garrisonedIn < 0 else { continue }
+            guard isRenderVisible(units[index].position, radius: 2, viewProjection: viewProjection, aspect: aspect) else { continue }
+            let kind = Renderer.clampedUnitKind(units[index].kind)
+            let animationName = unitAnimationName(for: index)
+            let animation = unitAnimationFrames(named: animationName, kind: kind, unitIndex: index)
+            let heading = unitHeading(for: index)
+            units[index].facing = heading
             let unit = units[index]
-            guard unit.health > 0 && unit.garrisonedIn < 0 else { continue }
-            let kind = Renderer.clampedUnitKind(unit.kind)
-            unitInstancesByKind[kind].append(Instance(
-                offset: SIMD4<Float>(unit.position.x, unit.position.y, unit.position.z, 0),
-                tint: unitTint(for: unit, kind: kind)
+            unitInstancesByKind[kind].append(UnitInstance(
+                offset: SIMD4<Float>(unit.position.x, unit.position.y, unit.position.z, heading),
+                tint: unitTint(for: unit, kind: kind),
+                animation: animation
             ))
         }
         for kind in unitInstancesByKind.indices {
             unitInstanceCounts[kind] = unitInstancesByKind[kind].count
-            writeInstances(unitInstancesByKind[kind], to: unitInstanceBuffers[kind][frameIndex % Renderer.inFlightBuffers])
+            writeUnitInstances(unitInstancesByKind[kind], to: unitInstanceBuffers[kind][renderBufferIndex])
         }
     }
-    func updateBuildingBuffer() {
-        buildingInstances.removeAll(keepingCapacity: true)
-        for building in buildings where building.health > 0 {
-            buildingInstances.append(Instance(
-                offset: SIMD4<Float>(building.position.x, building.position.y, building.position.z, 0),
-                tint: buildingTint(for: building)
+    func updateUnitLOD(viewPixelHeight: Float) {
+        let projectedHeight = viewPixelHeight * Renderer.unitLODReferenceHeight / max(cameraHeight, 1)
+        let nearLower = Renderer.unitLODNearPixels * (1 - Renderer.unitLODHysteresis)
+        let nearUpper = Renderer.unitLODNearPixels * (1 + Renderer.unitLODHysteresis)
+        let farLower = Renderer.unitLODFarPixels * (1 - Renderer.unitLODHysteresis)
+        let farUpper = Renderer.unitLODFarPixels * (1 + Renderer.unitLODHysteresis)
+        switch activeUnitLOD {
+        case 0 where projectedHeight < nearLower:
+            activeUnitLOD = 1
+        case 1 where projectedHeight > nearUpper:
+            activeUnitLOD = 0
+        case 1 where projectedHeight < farLower:
+            activeUnitLOD = 2
+        case 2 where projectedHeight > farUpper:
+            activeUnitLOD = 1
+        default:
+            break
+        }
+    }
+    func unitAnimationName(for index: Int) -> String {
+        let unit = units[index]
+        if unit.kind == Renderer.workerKind {
+            let workingAtConstruction = unit.constructionTarget >= 0 && unit.goal < 0 && unit.path.isEmpty
+            if workingAtConstruction || unit.workAnimation == UnitWorkAnimation.construction.rawValue {
+                return "build"
+            }
+            if let gathering = activeGatheringAnimation(for: unit) { return gathering }
+            if let work = explicitWorkAnimation(unit.workAnimation) { return work }
+        }
+        if unitIsAttacking(index) { return "attack" }
+        if !unit.path.isEmpty || unit.goal >= 0 { return "move" }
+        if unit.holdPosition { return "defend" }
+        return "idle"
+    }
+    func activeGatheringAnimation(for unit: Unit) -> String? {
+        if buildings.indices.contains(unit.workBuilding), !unit.returningResource,
+           unit.goal < 0, unit.path.isEmpty {
+            switch buildings[unit.workBuilding].kind {
+            case Renderer.fieldKind: return "farm"
+            case Renderer.livestockKind: return "livestock"
+            default: return nil
+            }
+        }
+        guard !unit.returningResource, unit.goal < 0, unit.path.isEmpty,
+              resourceNodes.indices.contains(unit.resourceTarget) else { return nil }
+        switch Renderer.clampedResourceStyle(resourceNodes[unit.resourceTarget].style) {
+        case Renderer.resourceOrchard: return "berries"
+        case Renderer.resourceStonePile, Renderer.resourceGoldPile: return "mine"
+        case Renderer.resourceField: return "farm"
+        case Renderer.resourceLivestock: return "livestock"
+        case Renderer.resourceForest: return "woodcut"
+        default: return nil
+        }
+    }
+    func explicitWorkAnimation(_ rawValue: Int) -> String? {
+        guard let animation = UnitWorkAnimation(rawValue: rawValue) else { return nil }
+        switch animation {
+        case .construction: return "build"
+        case .berries: return "berries"
+        case .mine: return "mine"
+        case .farm: return "farm"
+        case .livestock: return "livestock"
+        case .woodcut: return "woodcut"
+        case .none: return nil
+        }
+    }
+    func unitIsAttacking(_ index: Int) -> Bool {
+        let unit = units[index]
+        guard unit.path.isEmpty else { return false }
+        if unit.cooldown > 0 { return true }
+        guard units.indices.contains(unit.attackTarget), units[unit.attackTarget].health > 0 else { return false }
+        let delta = units[unit.attackTarget].position - unit.position
+        return delta.x * delta.x + delta.z * delta.z <= Renderer.attackRange * Renderer.attackRange
+    }
+    func unitAnimationFrames(named name: String, kind: Int, unitIndex: Int) -> SIMD4<Float> {
+        guard unitAnimationClips.indices.contains(kind) else { return SIMD4<Float>(repeating: 0) }
+        let clips = unitAnimationClips[kind]
+        guard let clip = clips.first(where: { $0.name == name })
+                ?? clips.first(where: { $0.name == "idle" })
+                ?? clips.first else { return SIMD4<Float>(repeating: 0) }
+        guard clip.frameCount > 1 else {
+            return SIMD4<Float>(Float(clip.firstFrame), Float(clip.firstFrame), 0, 0)
+        }
+        if clip.name == "attack", units[unitIndex].cooldown > 0 {
+            let remaining = min(1, max(0, units[unitIndex].cooldown / Renderer.attackCooldown))
+            let frame = (1 - remaining) * Float(clip.frameCount - 1)
+            let localA = min(clip.frameCount - 1, Int(frame))
+            let localB = min(clip.frameCount - 1, localA + 1)
+            return SIMD4<Float>(
+                Float(clip.firstFrame + localA),
+                Float(clip.firstFrame + localB),
+                frame - Float(localA),
+                0
+            )
+        }
+        let phase = Float((unitIndex * 37) % 97) / 97
+        let frame = ((renderTime + phase) * clip.fps).truncatingRemainder(dividingBy: Float(clip.frameCount))
+        let localA = Int(frame)
+        let localB = (localA + 1) % clip.frameCount
+        return SIMD4<Float>(
+            Float(clip.firstFrame + localA),
+            Float(clip.firstFrame + localB),
+            frame - Float(localA),
+            0
+        )
+    }
+    func unitHeading(for index: Int) -> Float {
+        let unit = units[index]
+        var targets: [SIMD3<Float>] = []
+        if let next = unit.path.first { targets.append(next) }
+        if units.indices.contains(unit.attackTarget), units[unit.attackTarget].health > 0 {
+            targets.append(units[unit.attackTarget].position)
+        }
+        if resourceNodes.indices.contains(unit.resourceTarget) {
+            targets.append(resourceNodes[unit.resourceTarget].position)
+        }
+        if buildings.indices.contains(unit.constructionTarget), buildings[unit.constructionTarget].health > 0 {
+            targets.append(buildings[unit.constructionTarget].position)
+        }
+        if buildings.indices.contains(unit.workBuilding), buildings[unit.workBuilding].health > 0 {
+            targets.append(buildings[unit.workBuilding].position)
+        }
+        for target in targets {
+            let delta = target - unit.position
+            if delta.x * delta.x + delta.z * delta.z > 0.0001 {
+                return atan2(delta.x, delta.z)
+            }
+        }
+        return unit.facing
+    }
+    func updateBuildingBuffers(viewProjection: simd_float4x4? = nil, aspect: Float = 1) {
+        for meshIndex in buildingInstancesByMesh.indices {
+            buildingInstancesByMesh[meshIndex].removeAll(keepingCapacity: true)
+        }
+        for (index, building) in buildings.enumerated() where building.health > 0 {
+            guard isRenderVisible(building.position, radius: 8, viewProjection: viewProjection, aspect: aspect) else { continue }
+            let meshIndex = renderMeshIndex(for: building)
+            guard buildingInstancesByMesh.indices.contains(meshIndex) else { continue }
+            var instance = makeBuildingRenderInstance(building, meshIndex: meshIndex)
+            if index == pendingGarrisonBuilding {
+                instance.tint = pendingGarrisonTint(for: building)
+            }
+            buildingInstancesByMesh[meshIndex].append(instance)
+        }
+        for meshIndex in buildingInstancesByMesh.indices {
+            buildingInstanceCounts[meshIndex] = buildingInstancesByMesh[meshIndex].count
+            writeBuildingInstances(
+                buildingInstancesByMesh[meshIndex],
+                to: buildingInstanceBuffers[meshIndex][renderBufferIndex]
+            )
+        }
+    }
+    func renderMeshIndex(for building: Building) -> Int {
+        guard building.constructionGroup >= 0 else { return building.kind }
+        if building.kind == Renderer.palisadeKind { return Renderer.palisadeSegmentMesh }
+        if building.kind == Renderer.wallKind { return Renderer.wallSegmentMesh }
+        return building.kind
+    }
+    func renderConstructionReveal(kind: Int, progress: Float) -> Float {
+        let clampedProgress = max(0, min(1, progress))
+        if clampedProgress >= 0.999 { return 1 }
+        let clampedKind = max(0, min(Renderer.constructionStages.count - 1, kind))
+        let stageCount = max(1, Renderer.constructionStages[clampedKind])
+        let stage = min(stageCount - 1, Int(clampedProgress * Float(stageCount)))
+        return Float(stage + 1) / Float(stageCount + 1)
+    }
+    func makeBuildingRenderInstance(_ building: Building, meshIndex: Int) -> BuildingInstance {
+        let progress = max(0, min(1, building.constructionProgress))
+        let reveal = renderConstructionReveal(kind: building.kind, progress: progress)
+        let meshHeight = buildingMeshHeights.indices.contains(meshIndex) ? buildingMeshHeights[meshIndex] : Renderer.buildingHeight
+        return BuildingInstance(
+            offset: SIMD4<Float>(building.position.x, building.position.y, building.position.z, building.rotationY),
+            tint: buildingTint(for: building),
+            construction: SIMD4<Float>(meshHeight * reveal, progress, reveal, 0)
+        )
+    }
+    func updateResourceBuffer(viewProjection: simd_float4x4? = nil, aspect: Float = 1) {
+        for style in resourceInstancesByStyle.indices {
+            resourceInstancesByStyle[style].removeAll(keepingCapacity: true)
+        }
+        for (index, resource) in resourceNodes.enumerated() where resource.amount > 0 {
+            guard isRenderVisible(resource.position, radius: 3, viewProjection: viewProjection, aspect: aspect) else { continue }
+            let style = Renderer.clampedResourceStyle(resource.style)
+            let animationPhase = style == Renderer.resourceFishShoal ? Float(index + 1) : 0
+            resourceInstancesByStyle[style].append(Instance(
+                offset: SIMD4<Float>(resource.position.x, resource.position.y, resource.position.z, animationPhase),
+                tint: Renderer.resourceTint(kind: resource.kind, amount: resource.amount)
             ))
         }
-        buildingInstanceCount = buildingInstances.count
-        writeInstances(buildingInstances, to: buildingInstanceBuffers[frameIndex % Renderer.inFlightBuffers])
+        for style in resourceInstancesByStyle.indices {
+            resourceInstanceCounts[style] = resourceInstancesByStyle[style].count
+            writeInstances(resourceInstancesByStyle[style], to: resourceInstanceBuffers[style][renderBufferIndex])
+        }
     }
-    func updateResourceBuffer() {
-        resourceInstanceCount = resourceNodes.reduce(0) { $0 + ($1.amount > 0 ? 1 : 0) }
+    func updateShadowBuffer(viewProjection: simd_float4x4? = nil, aspect: Float = 1) {
+        shadowInstances.removeAll(keepingCapacity: true)
+        let frameBuffer = shadowInstanceBuffers[renderBufferIndex]
+        for index in liveUnitIndices {
+            let unit = units[index]
+            guard unit.health > 0 && unit.garrisonedIn < 0 else { continue }
+            guard isRenderVisible(unit.position, radius: 2, viewProjection: viewProjection, aspect: aspect) else { continue }
+            let scale: Float = unit.kind == 2 ? 1.08 : (unit.kind == 3 ? 0.96 : 0.62)
+            shadowInstances.append(Instance(
+                offset: SIMD4<Float>(unit.position.x + scale * 0.25, unit.position.y + 0.018, unit.position.z + scale * 0.18, scale),
+                tint: SIMD4<Float>(1, 1, 1, 0.38)
+            ))
+        }
+        for building in buildings where building.health > 0 {
+            guard isRenderVisible(building.position, radius: 8, viewProjection: viewProjection, aspect: aspect) else { continue }
+            let baseScale: Float = building.kind == Renderer.fieldKind ? 1.75 : 2.45
+            let progress = max(0, min(1, building.constructionProgress))
+            let reveal = renderConstructionReveal(kind: building.kind, progress: progress)
+            let scale = baseScale * (0.40 + reveal * 0.60)
+            let alpha = 0.10 + progress * 0.24
+            shadowInstances.append(Instance(
+                offset: SIMD4<Float>(building.position.x + 0.48, building.position.y + 0.014, building.position.z + 0.36, scale),
+                tint: SIMD4<Float>(1, 1, 1, alpha)
+            ))
+        }
+        for resource in resourceNodes where resource.amount > 0 {
+            if resource.style == Renderer.resourceFishShoal { continue }
+            guard isRenderVisible(resource.position, radius: 3, viewProjection: viewProjection, aspect: aspect) else { continue }
+            shadowInstances.append(Instance(
+                offset: SIMD4<Float>(resource.position.x + 0.24, resource.position.y + 0.014, resource.position.z + 0.18, 1.25),
+                tint: SIMD4<Float>(1, 1, 1, 0.30)
+            ))
+        }
+        shadowInstanceCount = shadowInstances.count
+        writeInstances(shadowInstances, to: frameBuffer)
+    }
+    func isRenderVisible(_ position: SIMD3<Float>, radius: Float, viewProjection: simd_float4x4?, aspect: Float) -> Bool {
+        guard let viewProjection else { return true }
+        let clip = viewProjection * SIMD4<Float>(position.x, position.y, position.z, 1)
+        let marginX = radius * 2 / max(cameraHeight * aspect, 1)
+        let marginY = radius * 2 / max(cameraHeight, 1)
+        return clip.x >= -clip.w - marginX && clip.x <= clip.w + marginX
+            && clip.y >= -clip.w - marginY && clip.y <= clip.w + marginY
     }
     func updateTerrainBuffer() {
-        terrainBufferIndex = frameIndex % Renderer.inFlightBuffers
+        terrainBufferIndex = renderBufferIndex
         terrainTileInstances.removeAll(keepingCapacity: true)
-        for i in terrainHeightInstances.indices {
-            terrainHeightInstances[i].removeAll(keepingCapacity: true)
-            terrainHeightInstanceCounts[i] = 0
-        }
-        terrainLowInstances.removeAll(keepingCapacity: true)
         waterInstances.removeAll(keepingCapacity: true)
         mapObstacleInstances.removeAll(keepingCapacity: true)
         resetTerrainVisualMaterials()
         paintTerrainVisualMaterials()
         for cell in 0..<Renderer.cellCount {
+            let packedHeight = UInt32(UInt8(bitPattern: Int8(clamping: terrainHeights[cell])))
+            minimapTerrainCells[cell] = packedHeight
+                | (terrainWater[cell] ? 1 << 8 : 0)
+                | (terrainObstacles[cell] > 0 ? 1 << 9 : 0)
             let center = Renderer.cellCenter(cell)
             appendTerrainTile(cell, center: center)
+            if terrainWater[cell] {
+                let depth = waterDepthFactor(cell)
+                waterInstances.append(Instance(
+                    offset: SIMD4<Float>(center.x, 0, center.z, 0),
+                    tint: SIMD4<Float>(depth, 0, 0, 1)
+                ))
+            }
             if terrainObstacles[cell] > 0 {
                 mapObstacleInstances.append(Instance(offset: SIMD4<Float>(center.x, 0, center.z, 0), tint: Renderer.mapObstacleTint()))
             }
         }
-        for i in terrainHeightInstances.indices {
-            terrainHeightInstanceCounts[i] = terrainHeightInstances[i].count
-            writeInstances(terrainHeightInstances[i], to: terrainHeightInstanceBuffers[i][terrainBufferIndex])
-        }
-        terrainLowInstanceCount = terrainLowInstances.count
         waterInstanceCount = waterInstances.count
         mapObstacleInstanceCount = mapObstacleInstances.count
-        writeInstances(terrainLowInstances, to: terrainLowInstanceBuffers[terrainBufferIndex])
         writeInstances(waterInstances, to: waterInstanceBuffers[terrainBufferIndex])
         writeInstances(mapObstacleInstances, to: mapObstacleInstanceBuffers[terrainBufferIndex])
         terrainTileInstanceCount = terrainTileInstances.count
@@ -135,11 +381,14 @@ extension Renderer {
         }
         if height < 0 { return cellTouchesWater(cell) ? (3, 1) : (1, 3) }
         if cellTouchesWater(cell) { return (3, 1) }
+        if cellNearWater(cell, radius: 2) { return terrainVisualHash(cell) & 1 == 0 ? (0, 2) : (1, 2) }
         let visual = terrainVisualMaterials[cell]
         if visual >= 0 { return terrainTileFromCode(visual) }
-        let hash = terrainVisualHash(cell)
-        if hash % 19 == 0 { return (1, 2) }
-        if hash % 13 == 0 { return (0, 2) }
+        let x = Renderer.cellX(cell)
+        let z = Renderer.cellZ(cell)
+        let vegetation = Renderer.smoothTerrainNoise(x: x, z: z, scale: 14, seed: 71)
+        if vegetation > 0.70 { return (1, 2) }
+        if vegetation < 0.25 { return (0, 2) }
         return (0, 0)
     }
     func terrainTileHeight(_ cell: Int) -> Float {
@@ -163,7 +412,7 @@ extension Renderer {
         return SIMD4<Float>(startU, startV, width, height)
     }
     func terrainTileVariant(_ cell: Int) -> Int {
-        terrainVisualHash(cell) & 3
+        0
     }
     func terrainVisualHash(_ cell: Int) -> Int {
         let x = Renderer.cellX(cell)
@@ -178,6 +427,28 @@ extension Renderer {
         if z > 0 && terrainWater[Renderer.index(x: x, z: z - 1)] { return true }
         if z < Renderer.gridSize - 1 && terrainWater[Renderer.index(x: x, z: z + 1)] { return true }
         return false
+    }
+    func cellNearWater(_ cell: Int, radius: Int) -> Bool {
+        let centerX = Renderer.cellX(cell)
+        let centerZ = Renderer.cellZ(cell)
+        for z in max(0, centerZ - radius)...min(Renderer.gridSize - 1, centerZ + radius) {
+            for x in max(0, centerX - radius)...min(Renderer.gridSize - 1, centerX + radius) {
+                if terrainWater[Renderer.index(x: x, z: z)] { return true }
+            }
+        }
+        return false
+    }
+    func waterDepthFactor(_ cell: Int) -> Float {
+        let centerX = Renderer.cellX(cell)
+        let centerZ = Renderer.cellZ(cell)
+        for radius in 1...4 {
+            for z in max(0, centerZ - radius)...min(Renderer.gridSize - 1, centerZ + radius) {
+                for x in max(0, centerX - radius)...min(Renderer.gridSize - 1, centerX + radius) {
+                    if !terrainWater[Renderer.index(x: x, z: z)] { return Float(radius - 1) / 3 }
+                }
+            }
+        }
+        return 1
     }
     func resetTerrainVisualMaterials() {
         for i in terrainVisualMaterials.indices { terrainVisualMaterials[i] = -1 }
@@ -233,7 +504,7 @@ extension Renderer {
     }
     func updateFogBuffer() {
         visibleCellStamp += 1
-        if visibleCellStamp == Int.max {
+        if visibleCellStamp == UInt32.max {
             visibleCellStamp = 1
             for i in visibleCellMarks.indices { visibleCellMarks[i] = 0 }
         }
@@ -243,6 +514,17 @@ extension Renderer {
             for i in fogSourceMarks.indices { fogSourceMarks[i] = 0 }
         }
         fogSourceCells.removeAll(keepingCapacity: true)
+        fogBuildingSourceCells.removeAll(keepingCapacity: true)
+        for building in buildings {
+            guard building.health > 0,
+                  building.constructionProgress >= 1,
+                  building.faction == Renderer.playerFaction else { continue }
+            let cell = Renderer.fogIndex(forCell: Renderer.cellFor(building.position))
+            if fogSourceMarks[cell] != fogSourceStamp {
+                fogSourceMarks[cell] = fogSourceStamp
+                fogBuildingSourceCells.append(cell)
+            }
+        }
         for index in friendlyLiveUnitIndices {
             let unit = units[index]
             guard unit.health > 0 && unit.garrisonedIn < 0 && !isHostileToPlayer(unit.faction) else { continue }
@@ -252,48 +534,47 @@ extension Renderer {
                 fogSourceCells.append(cell)
             }
         }
-        let radius = Renderer.fogSightRadius
         for cell in fogSourceCells {
-            let unitX = cell % Renderer.fogTextureSize
-            let unitZ = cell / Renderer.fogTextureSize
-            if unitX >= radius && unitX < Renderer.fogTextureSize - radius && unitZ >= radius && unitZ < Renderer.fogTextureSize - radius {
-                for offset in Renderer.fogSightLinearOffsets {
-                    let visible = cell + offset
-                    if visibleCellMarks[visible] != visibleCellStamp {
-                        visibleCellMarks[visible] = visibleCellStamp
-                        markFogExplored(visible)
-                    }
-                }
-            } else {
-                for offset in Renderer.fogSightOffsets {
-                    let x = unitX + offset.dx
-                    let z = unitZ + offset.dz
-                    guard x >= 0 && x < Renderer.fogTextureSize && z >= 0 && z < Renderer.fogTextureSize else { continue }
-                    let visible = z * Renderer.fogTextureSize + x
-                    if visibleCellMarks[visible] != visibleCellStamp {
-                        visibleCellMarks[visible] = visibleCellStamp
-                        markFogExplored(visible)
-                    }
-                }
-            }
+            revealFog(from: cell, radius: Renderer.fogSightRadius,
+                      offsets: Renderer.fogSightOffsets,
+                      linearOffsets: Renderer.fogSightLinearOffsets)
+        }
+        for cell in fogBuildingSourceCells {
+            revealFog(from: cell, radius: Renderer.fogBuildingSightRadius,
+                      offsets: Renderer.fogBuildingSightOffsets,
+                      linearOffsets: Renderer.fogBuildingSightLinearOffsets)
         }
         logExplorationIfNeeded()
-        for cell in fogMask.indices {
-            fogMask[cell] = visibleCellMarks[cell] == visibleCellStamp ? 0 : (fogExploredCells[cell] ? 97 : 209)
-        }
-        fogMask.withUnsafeBytes {
-            fogTexture.replace(
-                region: MTLRegionMake2D(0, 0, Renderer.fogTextureSize, Renderer.fogTextureSize),
-                mipmapLevel: 0,
-                withBytes: $0.baseAddress!,
-                bytesPerRow: Renderer.fogTextureSize
-            )
-        }
         fogBufferDirty = false
+    }
+    func revealFog(from cell: Int, radius: Int, offsets: [(dx: Int, dz: Int)], linearOffsets: [Int]) {
+        let sourceX = cell % Renderer.fogTextureSize
+        let sourceZ = cell / Renderer.fogTextureSize
+        if sourceX >= radius && sourceX < Renderer.fogTextureSize - radius && sourceZ >= radius && sourceZ < Renderer.fogTextureSize - radius {
+            for offset in linearOffsets {
+                let visible = cell + offset
+                if visibleCellMarks[visible] != visibleCellStamp {
+                    visibleCellMarks[visible] = visibleCellStamp
+                    markFogExplored(visible)
+                }
+            }
+            return
+        }
+        for offset in offsets {
+            let x = sourceX + offset.dx
+            let z = sourceZ + offset.dz
+            guard x >= 0 && x < Renderer.fogTextureSize && z >= 0 && z < Renderer.fogTextureSize else { continue }
+            let visible = z * Renderer.fogTextureSize + x
+            if visibleCellMarks[visible] != visibleCellStamp {
+                visibleCellMarks[visible] = visibleCellStamp
+                markFogExplored(visible)
+            }
+        }
     }
     func markFogExplored(_ fogCell: Int) {
         guard fogExploredCells.indices.contains(fogCell), !fogExploredCells[fogCell] else { return }
         fogExploredCells[fogCell] = true
+        fogExploredGPU[fogCell] = 1
         let startX = (fogCell % Renderer.fogTextureSize) * Renderer.fogTextureScale
         let startZ = (fogCell / Renderer.fogTextureSize) * Renderer.fogTextureScale
         let maxX = min(Renderer.gridSize, startX + Renderer.fogTextureScale)
@@ -309,43 +590,22 @@ extension Renderer {
         }
     }
     func updateMinimapTexture() {
-        let size = Renderer.minimapTextureSize
-        let inset = Renderer.minimapInset
-        let mapSize = size - inset * 2
-        for i in stride(from: 0, to: minimapPixels.count, by: 4) {
-            minimapPixels[i] = 0
-            minimapPixels[i + 1] = 0
-            minimapPixels[i + 2] = 0
-            minimapPixels[i + 3] = 148
-        }
-        for y in inset..<(inset + mapSize) {
-            let cellZ = (mapSize - 1 - (y - inset)) * Renderer.gridSize / mapSize
-            for x in inset..<(inset + mapSize) {
-                let cellX = (x - inset) * Renderer.gridSize / mapSize
-                let cell = Renderer.index(x: cellX, z: cellZ)
-                var color = minimapTerrainColor(cell)
-                let fogCell = Renderer.fogIndex(forCell: cell)
-                if !mapEditorEnabled {
-                    if !fogExploredCells[fogCell] {
-                        color = (3, 3, 5, 255)
-                    } else if visibleCellMarks[fogCell] != visibleCellStamp {
-                        color = darkened(color, factor: 0.42)
-                    }
-                }
-                setMinimapPixel(x: x, y: y, color: color)
-            }
-        }
+        minimapMarkers.removeAll(keepingCapacity: true)
         for resource in resourceNodes where resource.amount > 0 {
             let cell = Renderer.cellFor(resource.position)
             guard mapEditorEnabled || fogExploredCells[Renderer.fogIndex(forCell: cell)] else { continue }
-            drawMinimapDot(at: resource.position, radius: 2, color: minimapColor(Renderer.resourceColor(resource.kind)))
+            let color = resource.style == Renderer.resourceFishShoal
+                ? SIMD4<Float>(0.20, 0.72, 0.92, 1)
+                : Renderer.resourceColor(resource.kind)
+            appendMinimapMarker(at: resource.position, radius: 2, shape: 0, color: color)
         }
         for building in buildings where building.health > 0 {
             let cell = Renderer.cellFor(building.position)
             let fogCell = Renderer.fogIndex(forCell: cell)
             let hostile = isHostileToPlayer(building.faction)
             guard !hostile || visibleCellMarks[fogCell] == visibleCellStamp || mapEditorEnabled else { continue }
-            drawMinimapSquare(at: building.position, half: building.selected ? 4 : 3, color: minimapColor(factionBannerColor(for: building.faction, health: building.health)))
+            appendMinimapMarker(at: building.position, radius: building.selected ? 4 : 3, shape: 1,
+                                color: factionBannerColor(for: building.faction, health: building.health))
         }
         for index in liveUnitIndices {
             let unit = units[index]
@@ -353,48 +613,18 @@ extension Renderer {
             let fogCell = Renderer.fogIndex(forCell: cell)
             let hostile = isHostileToPlayer(unit.faction)
             guard !hostile || visibleCellMarks[fogCell] == visibleCellStamp || mapEditorEnabled else { continue }
-            let color = minimapColor(factionBannerColor(for: unit.faction, health: unit.health))
-            drawMinimapDot(at: unit.position, radius: unit.selected ? 2 : 1, color: color)
-            if unit.selected { drawMinimapDot(at: unit.position, radius: 3, color: (255, 218, 50, 220)) }
+            appendMinimapMarker(at: unit.position, radius: unit.selected ? 2 : 1, shape: 0,
+                                color: factionBannerColor(for: unit.faction, health: unit.health))
+            if unit.selected {
+                appendMinimapMarker(at: unit.position, radius: 3, shape: 0,
+                                    packedColor: packMinimapColor((255, 218, 50, 220)))
+            }
         }
-        drawMinimapCross(at: cameraCenter, color: (255, 230, 70, 245))
-        drawMinimapBorder(inset: inset - 1, mapSize: mapSize + 2)
-        minimapPixels.withUnsafeBytes {
-            minimapTexture.replace(
-                region: MTLRegionMake2D(0, 0, size, size),
-                mipmapLevel: 0,
-                withBytes: $0.baseAddress!,
-                bytesPerRow: size * 4
-            )
-        }
+        appendMinimapMarker(at: cameraCenter, radius: 5, shape: 2,
+                            packedColor: packMinimapColor((255, 230, 70, 245)))
+        minimapMarkerCount = minimapMarkers.count
+        for index in minimapComputeDirty.indices { minimapComputeDirty[index] = true }
         minimapTextureDirty = false
-    }
-    func minimapTerrainColor(_ cell: Int) -> (UInt8, UInt8, UInt8, UInt8) {
-        if terrainWater[cell] { return (48, 128, 190, 255) }
-        if terrainObstacles[cell] > 0 { return (162, 164, 172, 255) }
-        let height = terrainHeights[cell]
-        if height > 0 {
-            let t = Float(min(Renderer.terrainMaxHeight, height)) / Float(Renderer.terrainMaxHeight)
-            return (UInt8(38 + 62 * t), UInt8(76 + 52 * t), UInt8(36 + 58 * t), 255)
-        }
-        if height < 0 { return (78, 52, 30, 255) }
-        return (22, 58, 32, 255)
-    }
-    func minimapColor(_ color: SIMD4<Float>) -> (UInt8, UInt8, UInt8, UInt8) {
-        (
-            UInt8(max(0, min(255, Int(color.x * 255)))),
-            UInt8(max(0, min(255, Int(color.y * 255)))),
-            UInt8(max(0, min(255, Int(color.z * 255)))),
-            UInt8(max(0, min(255, Int(color.w * 255))))
-        )
-    }
-    func darkened(_ color: (UInt8, UInt8, UInt8, UInt8), factor: Float) -> (UInt8, UInt8, UInt8, UInt8) {
-        (
-            UInt8(Float(color.0) * factor),
-            UInt8(Float(color.1) * factor),
-            UInt8(Float(color.2) * factor),
-            color.3
-        )
     }
     func minimapPixel(for position: SIMD3<Float>) -> (x: Int, y: Int) {
         let size = Renderer.minimapTextureSize
@@ -407,46 +637,46 @@ extension Renderer {
         let y = inset + mapSize - 1 - Int(nz * Float(mapSize))
         return (x, y)
     }
-    func setMinimapPixel(x: Int, y: Int, color: (UInt8, UInt8, UInt8, UInt8)) {
-        let size = Renderer.minimapTextureSize
-        guard x >= 0 && x < size && y >= 0 && y < size else { return }
-        let offset = (y * size + x) * 4
-        minimapPixels[offset] = color.0
-        minimapPixels[offset + 1] = color.1
-        minimapPixels[offset + 2] = color.2
-        minimapPixels[offset + 3] = color.3
+    func appendMinimapMarker(at position: SIMD3<Float>, radius: Int, shape: UInt32, color: SIMD4<Float>) {
+        let rgba = (
+            UInt8(max(0, min(255, Int(color.x * 255)))),
+            UInt8(max(0, min(255, Int(color.y * 255)))),
+            UInt8(max(0, min(255, Int(color.z * 255)))),
+            UInt8(max(0, min(255, Int(color.w * 255))))
+        )
+        appendMinimapMarker(at: position, radius: radius, shape: shape, packedColor: packMinimapColor(rgba))
     }
-    func drawMinimapDot(at position: SIMD3<Float>, radius: Int, color: (UInt8, UInt8, UInt8, UInt8)) {
+    func appendMinimapMarker(at position: SIMD3<Float>, radius: Int, shape: UInt32, packedColor: UInt32) {
         let point = minimapPixel(for: position)
-        for y in (point.y - radius)...(point.y + radius) {
-            for x in (point.x - radius)...(point.x + radius) where (x - point.x) * (x - point.x) + (y - point.y) * (y - point.y) <= radius * radius {
-                setMinimapPixel(x: x, y: y, color: color)
-            }
+        minimapMarkers.append(MinimapMarker(
+            position: SIMD2<UInt32>(UInt32(point.x), UInt32(point.y)),
+            packedColor: packedColor,
+            shapeAndRadius: shape | UInt32(radius << 8)
+        ))
+    }
+    func packMinimapColor(_ color: (UInt8, UInt8, UInt8, UInt8)) -> UInt32 {
+        UInt32(color.0) | UInt32(color.1) << 8 | UInt32(color.2) << 16 | UInt32(color.3) << 24
+    }
+    func prepareFogComputeBuffers() {
+        writeUInt32(visibleCellMarks, to: fogVisibleBuffers[renderBufferIndex])
+        writeUInt32(fogExploredGPU, to: fogExploredBuffers[renderBufferIndex])
+    }
+    func prepareMinimapComputeBuffers() {
+        guard minimapComputeDirty[renderBufferIndex] else { return }
+        writeUInt32(minimapTerrainCells, to: minimapTerrainBuffers[renderBufferIndex])
+        guard !minimapMarkers.isEmpty else { return }
+        minimapMarkers.withUnsafeBytes {
+            let buffer = minimapMarkerBuffers[renderBufferIndex]
+            guard $0.count <= buffer.length else { assertionFailure("Minimap marker buffer capacity exceeded"); return }
+            buffer.contents().copyMemory(from: $0.baseAddress!, byteCount: $0.count)
+            didModify(buffer, byteCount: $0.count)
         }
     }
-    func drawMinimapSquare(at position: SIMD3<Float>, half: Int, color: (UInt8, UInt8, UInt8, UInt8)) {
-        let point = minimapPixel(for: position)
-        for y in (point.y - half)...(point.y + half) {
-            for x in (point.x - half)...(point.x + half) {
-                setMinimapPixel(x: x, y: y, color: color)
-            }
-        }
-    }
-    func drawMinimapCross(at position: SIMD3<Float>, color: (UInt8, UInt8, UInt8, UInt8)) {
-        let point = minimapPixel(for: position)
-        for d in -5...5 {
-            setMinimapPixel(x: point.x + d, y: point.y, color: color)
-            setMinimapPixel(x: point.x, y: point.y + d, color: color)
-        }
-    }
-    func drawMinimapBorder(inset: Int, mapSize: Int) {
-        let color: (UInt8, UInt8, UInt8, UInt8) = (142, 142, 142, 240)
-        let max = inset + mapSize - 1
-        for i in inset...max {
-            setMinimapPixel(x: i, y: inset, color: color)
-            setMinimapPixel(x: i, y: max, color: color)
-            setMinimapPixel(x: inset, y: i, color: color)
-            setMinimapPixel(x: max, y: i, color: color)
+    func writeUInt32(_ values: [UInt32], to buffer: MTLBuffer) {
+        values.withUnsafeBytes {
+            guard $0.count <= buffer.length else { assertionFailure("Compute buffer capacity exceeded"); return }
+            buffer.contents().copyMemory(from: $0.baseAddress!, byteCount: $0.count)
+            didModify(buffer, byteCount: $0.count)
         }
     }
     func updateHealthBarBuffer() {
@@ -458,7 +688,7 @@ extension Renderer {
             appendHealthBar(for: unit, basis: basis)
         }
         healthBarVertexCount = healthBarVertices.count
-        writeVertices(healthBarVertices, to: healthBarBuffers[frameIndex % Renderer.inFlightBuffers])
+        writeVertices(healthBarVertices, to: healthBarBuffers[renderBufferIndex])
     }
     func updateCarryIndicatorBuffer() {
         carryIndicatorVertices.removeAll(keepingCapacity: true)
@@ -469,11 +699,12 @@ extension Renderer {
             appendCarryIndicator(for: unit, basis: basis)
         }
         carryIndicatorVertexCount = carryIndicatorVertices.count
-        writeVertices(carryIndicatorVertices, to: carryIndicatorBuffers[frameIndex % Renderer.inFlightBuffers])
+        writeVertices(carryIndicatorVertices, to: carryIndicatorBuffers[renderBufferIndex])
     }
     func appendHealthBar(for unit: Unit, basis: (eye: SIMD3<Float>, right: SIMD3<Float>, up: SIMD3<Float>, forward: SIMD3<Float>)) {
         let health = min(1, max(0, unit.health))
-        let center = unit.position + SIMD3<Float>(0, 0.76, 0)
+        let heights: [Float] = [1.42, 1.50, 1.42, 2.08]
+        let center = unit.position + SIMD3<Float>(0, heights[Renderer.clampedUnitKind(unit.kind)], 0)
         let towardCamera = -basis.forward * 0.02
         let fillWidth = 0.62 * health
         appendBillboardQuad(center: center + towardCamera, width: 0.70, height: 0.13, right: basis.right, up: basis.up, color: SIMD4<Float>(0.04, 0.04, 0.04, 1))
@@ -483,7 +714,7 @@ extension Renderer {
     }
     func appendCarryIndicator(for unit: Unit, basis: (eye: SIMD3<Float>, right: SIMD3<Float>, up: SIMD3<Float>, forward: SIMD3<Float>)) {
         let kind = max(0, min(Renderer.resourceTypeCount - 1, unit.carryingKind))
-        let center = unit.position + SIMD3<Float>(0, 1.08, 0)
+        let center = unit.position + SIMD3<Float>(0, 1.66, 0)
         let towardCamera = -basis.forward * 0.03
         appendCarryQuad(center: center + towardCamera, width: 0.34, height: 0.22, right: basis.right, up: basis.up, color: SIMD4<Float>(0.02, 0.02, 0.02, 0.86))
         appendCarryQuad(center: center + towardCamera * 2, width: 0.22, height: 0.13, right: basis.right, up: basis.up, color: Renderer.resourceColor(kind))
@@ -519,7 +750,7 @@ extension Renderer {
     func nearestTarget(for i: Int, enemy: Bool, range: Float) -> Int? {
         var best = -1
         var bestDistance = range * range
-        forUnitIndices(near: units[i].position, range: range) { j in
+        forUnitIndices(near: units[i].position, range: range, hostileToPlayer: enemy) { j in
             guard units[j].enemy == enemy && units[j].health > 0 && units[j].garrisonedIn < 0 else { return }
             let distance = distanceSquared(units[i].position, units[j].position)
             if distance <= bestDistance {
@@ -532,7 +763,7 @@ extension Renderer {
     func nearestUnit(from position: SIMD3<Float>, enemy: Bool, range: Float) -> Int? {
         var best = -1
         var bestDistance = range * range
-        forUnitIndices(near: position, range: range) { i in
+        forUnitIndices(near: position, range: range, hostileToPlayer: enemy) { i in
             guard units[i].enemy == enemy && units[i].health > 0 && units[i].garrisonedIn < 0 else { return }
             let distance = distanceSquared(position, units[i].position)
             if distance <= bestDistance {
@@ -548,7 +779,8 @@ extension Renderer {
     func nearestHostileUnit(from position: SIMD3<Float>, faction: Int, range: Float) -> Int? {
         var best = -1
         var bestDistance = range * range
-        forUnitIndices(near: position, range: range) { i in
+        let searchHostileBuckets = !isHostileToPlayer(faction)
+        forUnitIndices(near: position, range: range, hostileToPlayer: searchHostileBuckets) { i in
             guard units[i].health > 0 && units[i].garrisonedIn < 0 && factionsAreHostile(units[i].faction, faction) else { return }
             let distance = distanceSquared(position, units[i].position)
             if distance <= bestDistance {
@@ -589,11 +821,12 @@ extension Renderer {
         }
         buildings[index].garrison.removeAll()
         refreshBlockedCells()
+        _ = releaseConstructionWorkers(from: index)
         return true
     }
     func updateBuildingAttacks(dt: Float, shots: inout [Vertex]) -> Bool {
         var killed = false
-        for i in buildings.indices where buildings[i].health > 0 {
+        for i in buildings.indices where buildings[i].health > 0 && buildings[i].constructionProgress >= 0.999 {
             buildings[i].cooldown = max(0, buildings[i].cooldown - dt)
             let attack = buildingAttackPoints(i)
             guard attack > 0, buildings[i].cooldown <= 0,
@@ -659,9 +892,24 @@ extension Renderer {
             }
         }
         died = updateBuildingAttacks(dt: dt, shots: &shots) || died
-        shotVertexCount = shots.count
-        shotBuffer = shots.isEmpty ? nil : device.makeBuffer(bytes: shots, length: MemoryLayout<Vertex>.stride * shots.count)
+        shotVertices = shots
+        shotVertexCount = shotVertices.count
         return (holding, died)
+    }
+    func uploadShotBuffer() {
+        guard !shotVertices.isEmpty else { return }
+        let requiredLength = MemoryLayout<Vertex>.stride * shotVertices.count
+        if shotBuffers[renderBufferIndex] == nil || shotBuffers[renderBufferIndex]!.length < requiredLength {
+            let currentCapacity = shotBuffers[renderBufferIndex]?.length ?? 0
+            let grownCapacity = max(requiredLength, max(currentCapacity, MemoryLayout<Vertex>.stride) * 2)
+            shotBuffers[renderBufferIndex] = device.makeBuffer(length: grownCapacity)
+        }
+        if let shotBuffer = shotBuffers[renderBufferIndex] {
+            shotVertices.withUnsafeBytes {
+                shotBuffer.contents().copyMemory(from: $0.baseAddress!, byteCount: $0.count)
+                didModify(shotBuffer, byteCount: $0.count)
+            }
+        }
     }
     func startMatchLogging(_ logger: MatchLogger) {
         matchLogger = logger
@@ -674,6 +922,9 @@ extension Renderer {
     }
     func finishMatch(reason: String) {
         guard !matchFinished else { return }
+        if multiplayer?.role == .host {
+            multiplayer?.sendFinalState(makeMultiplayerSnapshot(), reason: reason)
+        }
         matchFinished = true
         let summary = matchLogger?.finish(
             reason: reason,
@@ -709,19 +960,46 @@ extension Renderer {
     func writeInstances(_ instances: [Instance], to buffer: MTLBuffer) {
         guard !instances.isEmpty else { return }
         instances.withUnsafeBytes {
+            guard $0.count <= buffer.length else { assertionFailure("Instance buffer capacity exceeded"); return }
             buffer.contents().copyMemory(from: $0.baseAddress!, byteCount: $0.count)
+            didModify(buffer, byteCount: $0.count)
+        }
+    }
+    func writeBuildingInstances(_ instances: [BuildingInstance], to buffer: MTLBuffer) {
+        guard !instances.isEmpty else { return }
+        instances.withUnsafeBytes {
+            guard $0.count <= buffer.length else { assertionFailure("Building buffer capacity exceeded"); return }
+            buffer.contents().copyMemory(from: $0.baseAddress!, byteCount: $0.count)
+            didModify(buffer, byteCount: $0.count)
+        }
+    }
+    func writeUnitInstances(_ instances: [UnitInstance], to buffer: MTLBuffer) {
+        guard !instances.isEmpty else { return }
+        instances.withUnsafeBytes {
+            guard $0.count <= buffer.length else { assertionFailure("Unit buffer capacity exceeded"); return }
+            buffer.contents().copyMemory(from: $0.baseAddress!, byteCount: $0.count)
+            didModify(buffer, byteCount: $0.count)
         }
     }
     func writeVertices(_ vertices: [Vertex], to buffer: MTLBuffer) {
         guard !vertices.isEmpty else { return }
         vertices.withUnsafeBytes {
+            guard $0.count <= buffer.length else { assertionFailure("Vertex buffer capacity exceeded"); return }
             buffer.contents().copyMemory(from: $0.baseAddress!, byteCount: $0.count)
+            didModify(buffer, byteCount: $0.count)
         }
     }
     func writeTexturedInstances(_ instances: [TexturedInstance], to buffer: MTLBuffer) {
         guard !instances.isEmpty else { return }
         instances.withUnsafeBytes {
+            guard $0.count <= buffer.length else { assertionFailure("Textured instance buffer capacity exceeded"); return }
             buffer.contents().copyMemory(from: $0.baseAddress!, byteCount: $0.count)
+            didModify(buffer, byteCount: $0.count)
+        }
+    }
+    func didModify(_ buffer: MTLBuffer, byteCount: Int) {
+        if buffer.storageMode == .managed {
+            buffer.didModifyRange(0..<byteCount)
         }
     }
     func updateGame(dt: Float) {
@@ -744,6 +1022,9 @@ extension Renderer {
         if keys.contains("s") { cameraCenter -= forward * cameraSpeed }
         if keys.contains("a") { cameraCenter -= right * cameraSpeed }
         if keys.contains("d") { cameraCenter += right * cameraSpeed }
+        let edgePanSpeed: Float = 30.0 * dt
+        cameraCenter += right * edgePanDirection.x * edgePanSpeed
+        cameraCenter += forward * edgePanDirection.y * edgePanSpeed
         cameraChangedThisFrame = cameraCenter != previousCameraCenter || cameraYaw != previousCameraYaw || cameraHeight != previousCameraHeight
         if multiplayer != nil && frameIndex.isMultiple(of: 30) { resourceBar?.needsDisplay = true }
         processMultiplayerCommands()
@@ -762,13 +1043,18 @@ extension Renderer {
                 resourceBar?.needsDisplay = true
                 minimap?.needsDisplay = true
             }
+            if let matchEnd = multiplayer?.drainMatchEnds().last {
+                finishMatch(reason: matchEnd.reason)
+            }
             return
         }
         sectionStart = profiler.start()
         let workerChanged = updateWorkerGathering(dt: dt)
+        let constructionChanged = updateConstruction(dt: dt)
         profiler.stop("workers", sectionStart)
         sectionStart = profiler.start()
         let productionChanged = updateProduction(dt: dt)
+        let buildingIncomeChanged = updateBuildingIncome(dt: dt)
         profiler.stop("production", sectionStart)
         sectionStart = profiler.start()
         let enemyChanged = updateEnemyAI(dt: dt)
@@ -776,8 +1062,11 @@ extension Renderer {
         sectionStart = profiler.start()
         let combat = updateCombat(dt: dt)
         profiler.stop("combat", sectionStart)
+        sectionStart = profiler.start()
+        let idlePursuitChanged = acquireIdleTargets()
+        profiler.stop("targetAcquire", sectionStart)
         if combat.died { fogBufferDirty = true }
-        if combat.died || workerChanged || productionChanged {
+        if combat.died || workerChanged || constructionChanged || productionChanged || buildingIncomeChanged || idlePursuitChanged {
             sectionStart = profiler.start()
             rebuildFlows()
             profiler.stop("flow", sectionStart)
@@ -790,7 +1079,7 @@ extension Renderer {
         for i in liveUnitIndices where units[i].health > 0 && units[i].garrisonedIn < 0 && !combat.holding.contains(i) {
             let current = Renderer.cellFor(units[i].position)
             if units[i].path.isEmpty && units[i].goal >= 0 && current == units[i].goal && liveTarget(i) == nil {
-                if !finishGarrisonTrip(i, at: current), !finishWorkerTrip(i, at: current) {
+                if !finishConstructionTrip(i, at: current), !finishGarrisonTrip(i, at: current), !finishWorkerTrip(i, at: current) {
                     finishUnit(i, at: current)
                 }
                 needsFlowRebuild = true
@@ -806,7 +1095,7 @@ extension Renderer {
                 units[i].lastCell = fromCell
                 let arrivedCell = Renderer.cellFor(units[i].position)
                 if units[i].path.isEmpty && liveTarget(i) == nil && (arrivedCell == units[i].goal || flows[units[i].order]?[arrivedCell] == 0) {
-                    if !finishGarrisonTrip(i, at: arrivedCell), !finishWorkerTrip(i, at: arrivedCell) {
+                    if !finishConstructionTrip(i, at: arrivedCell), !finishGarrisonTrip(i, at: arrivedCell), !finishWorkerTrip(i, at: arrivedCell) {
                         finishUnit(i, at: arrivedCell)
                     }
                     needsFlowRebuild = true
@@ -822,12 +1111,12 @@ extension Renderer {
             rebuildFlows()
             profiler.stop("flow", sectionStart)
         }
-        if combat.died || workerChanged || productionChanged || enemyChanged {
+        if combat.died || workerChanged || constructionChanged || productionChanged || enemyChanged {
             unitSummary?.needsDisplay = true
             resourceBar?.needsDisplay = true
             minimap?.needsDisplay = true
         }
-        if combat.died || workerChanged || productionChanged || enemyChanged || needsFlowRebuild || frameIndex.isMultiple(of: Renderer.pathRefreshFrames) {
+        if combat.died || workerChanged || constructionChanged || productionChanged || enemyChanged || needsFlowRebuild || frameIndex.isMultiple(of: Renderer.pathRefreshFrames) {
             sectionStart = profiler.start()
             updatePathBuffer()
             profiler.stop("pathPreview", sectionStart)
@@ -883,20 +1172,52 @@ extension Renderer {
             SIMD4<Float>(0, 0, near * z, 1)
         ))
     }
+    func encodeGeneratedTextures(_ commandBuffer: MTLCommandBuffer) {
+        guard let encoder = commandBuffer.makeComputeCommandEncoder() else { return }
+        let fogSize = Renderer.fogTextureSize
+        var fogParameters = SIMD2<UInt32>(visibleCellStamp, 0)
+        encoder.setComputePipelineState(fogComputePipeline)
+        encoder.setBuffer(fogVisibleBuffers[renderBufferIndex], offset: 0, index: 0)
+        encoder.setBuffer(fogExploredBuffers[renderBufferIndex], offset: 0, index: 1)
+        encoder.setBytes(&fogParameters, length: MemoryLayout<SIMD2<UInt32>>.stride, index: 2)
+        encoder.setTexture(fogTextures[renderBufferIndex], index: 0)
+        dispatchCompute2D(encoder, pipeline: fogComputePipeline, width: fogSize, height: fogSize)
+        if minimapComputeDirty[renderBufferIndex] {
+            var parameters = SIMD4<UInt32>(UInt32(minimapMarkerCount), visibleCellStamp, mapEditorEnabled ? 1 : 0, 0)
+            encoder.setComputePipelineState(minimapComputePipeline)
+            encoder.setBuffer(minimapTerrainBuffers[renderBufferIndex], offset: 0, index: 0)
+            encoder.setBuffer(fogVisibleBuffers[renderBufferIndex], offset: 0, index: 1)
+            encoder.setBuffer(fogExploredBuffers[renderBufferIndex], offset: 0, index: 2)
+            encoder.setBuffer(minimapMarkerBuffers[renderBufferIndex], offset: 0, index: 3)
+            encoder.setBytes(&parameters, length: MemoryLayout<SIMD4<UInt32>>.stride, index: 4)
+            encoder.setTexture(minimapTextures[renderBufferIndex], index: 0)
+            let size = Renderer.minimapTextureSize
+            dispatchCompute2D(encoder, pipeline: minimapComputePipeline, width: size, height: size)
+            minimapComputeDirty[renderBufferIndex] = false
+        }
+        encoder.endEncoding()
+    }
+    func dispatchCompute2D(_ encoder: MTLComputeCommandEncoder, pipeline: MTLComputePipelineState, width: Int, height: Int) {
+        let threadWidth = pipeline.threadExecutionWidth
+        let threadHeight = max(1, pipeline.maxTotalThreadsPerThreadgroup / threadWidth)
+        encoder.dispatchThreads(
+            MTLSize(width: width, height: height, depth: 1),
+            threadsPerThreadgroup: MTLSize(width: threadWidth, height: threadHeight, depth: 1)
+        )
+    }
     func mtkView(_ view: MTKView, drawableSizeWillChange size: CGSize) {}
     func draw(in view: MTKView) {
-        guard let drawable = view.currentDrawable,
-              let pass = view.currentRenderPassDescriptor,
-              let commandBuffer = commandQueue.makeCommandBuffer(),
-              let encoder = commandBuffer.makeRenderCommandEncoder(descriptor: pass) else {
-            return
-        }
+        inFlightSemaphore.wait()
+        renderBufferIndex = (renderBufferIndex + 1) % Renderer.inFlightBuffers
         profiler.beginFrame()
         let dt = fpsStats.tick()
+        renderTime += min(dt, 0.05)
         if Int(fpsStats.globalCount).isMultiple(of: 6) { fpsGraph?.needsDisplay = true }
         var sectionStart = profiler.start()
         updateGame(dt: dt)
         profiler.stop("game", sectionStart)
+        uploadPathBuffer()
+        uploadShotBuffer()
         if cameraChangedThisFrame || frameIndex.isMultiple(of: Renderer.labelRefreshFrames) { worldLabels?.needsDisplay = true }
         if frameIndex.isMultiple(of: Renderer.minimapRefreshFrames) { minimapTextureDirty = true }
         if terrainBufferDirty {
@@ -904,30 +1225,43 @@ extension Renderer {
             updateTerrainBuffer()
             profiler.stop("terrain", sectionStart)
         }
+        let renderAspect = Float(view.bounds.width / max(view.bounds.height, 1))
+        let renderViewProjection = viewProjection(aspect: renderAspect)
+        updateUnitLOD(viewPixelHeight: Float(view.drawableSize.height))
         sectionStart = profiler.start()
-        updateResourceBuffer()
-        updateUnitBuffers()
+        updateResourceBuffer(viewProjection: renderViewProjection, aspect: renderAspect)
+        updateBuildingBuffers(viewProjection: renderViewProjection, aspect: renderAspect)
+        updateUnitBuffers(viewProjection: renderViewProjection, aspect: renderAspect)
+        updateShadowBuffer(viewProjection: renderViewProjection, aspect: renderAspect)
         profiler.stop("units", sectionStart)
         sectionStart = profiler.start()
         updateHealthBarBuffer()
         updateCarryIndicatorBuffer()
         profiler.stop("bars", sectionStart)
-        var fogUpdatedThisFrame = false
         if fogBufferDirty || frameIndex.isMultiple(of: Renderer.fogRefreshFrames) {
             sectionStart = profiler.start()
             updateFogBuffer()
             profiler.stop("fog", sectionStart)
-            fogUpdatedThisFrame = true
         }
-        if minimapTextureDirty && !fogUpdatedThisFrame {
+        prepareFogComputeBuffers()
+        if minimapTextureDirty {
             sectionStart = profiler.start()
             updateMinimapTexture()
             profiler.stop("minimap", sectionStart)
         }
+        prepareMinimapComputeBuffers()
         sectionStart = profiler.start()
+        updateGUI(viewSize: view.bounds.size)
+        profiler.stop("gui", sectionStart)
+        sectionStart = profiler.start()
+        let camera = cameraBasis()
+        let lightDirection = simd_normalize(SIMD3<Float>(-0.46, 0.82, -0.34))
         var uniforms = Uniforms(
-            viewProjection: viewProjection(aspect: Float(view.bounds.width / view.bounds.height)),
-            offset: SIMD4<Float>(0, 0, 0, 0)
+            viewProjection: renderViewProjection,
+            offset: SIMD4<Float>(0, 0, 0, 0),
+            lightDirection: SIMD4<Float>(lightDirection.x, lightDirection.y, lightDirection.z, 0),
+            cameraPosition: SIMD4<Float>(camera.eye.x, camera.eye.y, camera.eye.z, 1),
+            lighting: SIMD4<Float>(renderTime, 0.72, 0.36, 0)
         )
         var texturedUniforms = TexturedUniforms(
             viewProjection: uniforms.viewProjection,
@@ -935,6 +1269,28 @@ extension Renderer {
             atlasRect: SIMD4<Float>(0, 0, 1, 1),
             tint: SIMD4<Float>(1, 1, 1, 1)
         )
+        guard let drawable = view.currentDrawable,
+              let pass = view.currentRenderPassDescriptor,
+              let commandBuffer = commandQueue.makeCommandBuffer() else {
+            inFlightSemaphore.signal()
+            profiler.endFrame()
+            return
+        }
+        encodeGeneratedTextures(commandBuffer)
+        guard let encoder = commandBuffer.makeRenderCommandEncoder(descriptor: pass) else {
+            inFlightSemaphore.signal()
+            profiler.endFrame()
+            return
+        }
+        let semaphore = inFlightSemaphore
+        commandBuffer.addCompletedHandler { [weak self] completedBuffer in
+            let gpuDuration = completedBuffer.gpuEndTime - completedBuffer.gpuStartTime
+            semaphore.signal()
+            guard gpuDuration > 0 else { return }
+            DispatchQueue.main.async {
+                self?.profiler.recordSample("gpu", value: gpuDuration)
+            }
+        }
         if terrainTileInstanceCount > 0 {
             encoder.setRenderPipelineState(texturedPipeline)
             encoder.setDepthStencilState(depthState)
@@ -943,89 +1299,159 @@ extension Renderer {
             encoder.setVertexBuffer(terrainTileBuffer, offset: 0, index: 0)
             encoder.setVertexBuffer(terrainTileInstanceBuffers[terrainBufferIndex], offset: 0, index: 2)
             encoder.setFragmentTexture(terrainAtlasTexture, index: 0)
-            encoder.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: terrainTileVertexCount, instanceCount: terrainTileInstanceCount)
+            encoder.drawIndexedPrimitives(
+                type: .triangle,
+                indexCount: terrainTileIndexCount,
+                indexType: .uint16,
+                indexBuffer: terrainTileIndexBuffer,
+                indexBufferOffset: 0,
+                instanceCount: terrainTileInstanceCount
+            )
         }
-        encoder.setRenderPipelineState(pipeline)
-        encoder.setDepthStencilState(depthState)
-        encoder.setVertexBytes(&uniforms, length: MemoryLayout<Uniforms>.stride, index: 1)
-        encoder.setVertexBuffer(zeroInstanceBuffer, offset: 0, index: 2)
-        encoder.setVertexBuffer(gridBuffer, offset: 0, index: 0)
-        encoder.drawPrimitives(type: .line, vertexStart: 0, vertexCount: gridVertexCount)
-        for level in 0..<Renderer.terrainMaxHeight where terrainHeightInstanceCounts[level] > 0 {
-            encoder.setVertexBuffer(terrainHeightBuffers[level], offset: 0, index: 0)
-            encoder.setVertexBuffer(terrainHeightInstanceBuffers[level][terrainBufferIndex], offset: 0, index: 2)
-            encoder.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: terrainHeightVertexCounts[level], instanceCount: terrainHeightInstanceCounts[level])
+        if mapEditorEnabled {
+            encoder.setRenderPipelineState(pipeline)
+            encoder.setDepthStencilState(depthState)
+            encoder.setVertexBytes(&uniforms, length: MemoryLayout<Uniforms>.stride, index: 1)
+            encoder.setFragmentBytes(&uniforms, length: MemoryLayout<Uniforms>.stride, index: 1)
+            encoder.setVertexBuffer(zeroInstanceBuffer, offset: 0, index: 2)
+            encoder.setVertexBuffer(gridBuffer, offset: 0, index: 0)
+            encoder.drawPrimitives(type: .line, vertexStart: 0, vertexCount: gridVertexCount)
         }
-        if terrainLowInstanceCount > 0 {
-            encoder.setVertexBuffer(terrainLowBuffer, offset: 0, index: 0)
-            encoder.setVertexBuffer(terrainLowInstanceBuffers[terrainBufferIndex], offset: 0, index: 2)
-            encoder.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: terrainLowVertexCount, instanceCount: terrainLowInstanceCount)
+        if shadowInstanceCount > 0 {
+            encoder.setRenderPipelineState(shadowPipeline)
+            encoder.setDepthStencilState(shadowDepthState)
+            encoder.setVertexBytes(&uniforms, length: MemoryLayout<Uniforms>.stride, index: 1)
+            encoder.setVertexBuffer(shadowBuffer, offset: 0, index: 0)
+            encoder.setVertexBuffer(shadowInstanceBuffers[renderBufferIndex], offset: 0, index: 2)
+            encoder.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: shadowVertexCount, instanceCount: shadowInstanceCount)
         }
         if waterInstanceCount > 0 {
+            var waterUniforms = WaterUniforms(
+                viewProjection: uniforms.viewProjection,
+                cameraPosition: uniforms.cameraPosition,
+                lightDirection: uniforms.lightDirection,
+                parameters: SIMD4<Float>(renderTime, 0, 0, 0)
+            )
+            encoder.setRenderPipelineState(waterPipeline)
+            encoder.setDepthStencilState(depthState)
+            encoder.setVertexBytes(&waterUniforms, length: MemoryLayout<WaterUniforms>.stride, index: 1)
+            encoder.setFragmentBytes(&waterUniforms, length: MemoryLayout<WaterUniforms>.stride, index: 1)
             encoder.setVertexBuffer(waterBuffer, offset: 0, index: 0)
             encoder.setVertexBuffer(waterInstanceBuffers[terrainBufferIndex], offset: 0, index: 2)
             encoder.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: waterVertexCount, instanceCount: waterInstanceCount)
         }
+        encoder.setRenderPipelineState(pipeline)
+        encoder.setDepthStencilState(depthState)
+        encoder.setVertexBytes(&uniforms, length: MemoryLayout<Uniforms>.stride, index: 1)
+        encoder.setFragmentBytes(&uniforms, length: MemoryLayout<Uniforms>.stride, index: 1)
         if mapObstacleInstanceCount > 0 {
             encoder.setVertexBuffer(mapObstacleBuffer, offset: 0, index: 0)
             encoder.setVertexBuffer(mapObstacleInstanceBuffers[terrainBufferIndex], offset: 0, index: 2)
             encoder.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: mapObstacleVertexCount, instanceCount: mapObstacleInstanceCount)
         }
-        if let pathBuffer {
+        if let pathBuffer = pathBuffers[renderBufferIndex] {
             encoder.setVertexBuffer(pathBuffer, offset: 0, index: 0)
             encoder.drawPrimitives(type: .line, vertexStart: 0, vertexCount: pathVertexCount)
         }
-        if let shotBuffer {
+        if let shotBuffer = shotBuffers[renderBufferIndex] {
             encoder.setVertexBuffer(shotBuffer, offset: 0, index: 0)
             encoder.drawPrimitives(type: .line, vertexStart: 0, vertexCount: shotVertexCount)
         }
         encoder.setVertexBuffer(obstacleCubeBuffer, offset: 0, index: 0)
         encoder.setVertexBuffer(obstacleInstanceBuffer, offset: 0, index: 2)
         encoder.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: 36, instanceCount: obstacleCells.count)
-        for building in buildings where building.health > 0 {
-            var instance = Instance(
-                offset: SIMD4<Float>(building.position.x, building.position.y, building.position.z, 0),
-                tint: buildingTint(for: building)
+        encoder.setRenderPipelineState(buildingPipeline)
+        encoder.setDepthStencilState(depthState)
+        encoder.setVertexBytes(&uniforms, length: MemoryLayout<Uniforms>.stride, index: 1)
+        encoder.setFragmentBytes(&uniforms, length: MemoryLayout<Uniforms>.stride, index: 1)
+        encoder.setFragmentTexture(buildingMaterialTexture, index: 0)
+        encoder.setFragmentTexture(buildingNormalTexture, index: 1)
+        encoder.setFragmentTexture(buildingORMTexture, index: 2)
+        encoder.setCullMode(.none)
+        for meshIndex in 0..<Renderer.buildingMeshCount where buildingInstanceCounts[meshIndex] > 0 {
+            encoder.setVertexBuffer(buildingBuffers[meshIndex], offset: 0, index: 0)
+            encoder.setVertexBuffer(buildingInstanceBuffers[meshIndex][renderBufferIndex], offset: 0, index: 2)
+            encoder.drawIndexedPrimitives(
+                type: .triangle,
+                indexCount: buildingIndexCounts[meshIndex],
+                indexType: .uint16,
+                indexBuffer: buildingIndexBuffers[meshIndex],
+                indexBufferOffset: 0,
+                instanceCount: buildingInstanceCounts[meshIndex]
             )
-            encoder.setVertexBuffer(buildingBuffers[building.kind], offset: 0, index: 0)
-            encoder.setVertexBytes(&instance, length: MemoryLayout<Instance>.stride, index: 2)
-            encoder.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: buildingVertexCounts[building.kind], instanceCount: 1)
         }
-        drawBuildPreview(encoder)
-        if resourceInstanceCount > 0 {
-            for resource in resourceNodes where resource.amount > 0 {
-                let style = Renderer.clampedResourceStyle(resource.style)
-                var instance = Instance(
-                    offset: SIMD4<Float>(resource.position.x, resource.position.y, resource.position.z, 0),
-                    tint: Renderer.resourceTint(kind: resource.kind, amount: resource.amount)
-                )
-                encoder.setVertexBuffer(resourceBuffers[style], offset: 0, index: 0)
-                encoder.setVertexBytes(&instance, length: MemoryLayout<Instance>.stride, index: 2)
-                encoder.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: resourceVertexCounts[style], instanceCount: 1)
-            }
+        encoder.setCullMode(.none)
+        drawBuildPreview(encoder, uniforms: uniforms)
+        encoder.setRenderPipelineState(pipeline)
+        encoder.setVertexBytes(&uniforms, length: MemoryLayout<Uniforms>.stride, index: 1)
+        for style in 0..<Renderer.resourceStyleCount where resourceInstanceCounts[style] > 0 {
+            encoder.setVertexBuffer(resourceBuffers[style], offset: 0, index: 0)
+            encoder.setVertexBuffer(resourceInstanceBuffers[style][renderBufferIndex], offset: 0, index: 2)
+            encoder.drawPrimitives(
+                type: .triangle,
+                vertexStart: 0,
+                vertexCount: resourceVertexCounts[style],
+                instanceCount: resourceInstanceCounts[style]
+            )
         }
+        encoder.setRenderPipelineState(unitPipeline)
+        encoder.setDepthStencilState(depthState)
+        encoder.setFragmentTexture(unitMaterialTexture, index: 0)
+        encoder.setFragmentTexture(unitNormalTexture, index: 1)
+        encoder.setFragmentTexture(unitORMTexture, index: 2)
+        encoder.setCullMode(.back)
+        let unitLOD = activeUnitLOD
         for kind in 0..<Renderer.unitTypeCount where unitInstanceCounts[kind] > 0 {
-            encoder.setVertexBuffer(unitBuffers[kind], offset: 0, index: 0)
-            encoder.setVertexBuffer(unitInstanceBuffers[kind][frameIndex % Renderer.inFlightBuffers], offset: 0, index: 2)
-            encoder.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: unitVertexCounts[kind], instanceCount: unitInstanceCounts[kind])
+            let vertexCount = unitVertexCounts[unitLOD][kind]
+            var unitUniforms = UnitUniforms(
+                viewProjection: uniforms.viewProjection,
+                lightDirection: uniforms.lightDirection,
+                cameraPosition: uniforms.cameraPosition,
+                parameters: SIMD4<Float>(Float(vertexCount), 0, 0, 0)
+            )
+            encoder.setVertexBytes(&unitUniforms, length: MemoryLayout<UnitUniforms>.stride, index: 1)
+            encoder.setFragmentBytes(&unitUniforms, length: MemoryLayout<UnitUniforms>.stride, index: 1)
+            encoder.setVertexBuffer(unitBuffers[unitLOD][kind], offset: 0, index: 0)
+            encoder.setVertexBuffer(unitInstanceBuffers[kind][renderBufferIndex], offset: 0, index: 2)
+            encoder.drawIndexedPrimitives(
+                type: .triangle,
+                indexCount: unitIndexCounts[unitLOD][kind],
+                indexType: .uint16,
+                indexBuffer: unitIndexBuffers[unitLOD][kind],
+                indexBufferOffset: 0,
+                instanceCount: unitInstanceCounts[kind]
+            )
         }
+        encoder.setCullMode(.none)
+        encoder.setRenderPipelineState(pipeline)
+        encoder.setDepthStencilState(depthState)
+        encoder.setVertexBytes(&uniforms, length: MemoryLayout<Uniforms>.stride, index: 1)
+        encoder.setFragmentBytes(&uniforms, length: MemoryLayout<Uniforms>.stride, index: 1)
         if healthBarVertexCount > 0 {
-            encoder.setVertexBuffer(healthBarBuffers[frameIndex % Renderer.inFlightBuffers], offset: 0, index: 0)
+            encoder.setVertexBuffer(healthBarBuffers[renderBufferIndex], offset: 0, index: 0)
             encoder.setVertexBuffer(zeroInstanceBuffer, offset: 0, index: 2)
             encoder.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: healthBarVertexCount)
         }
         if carryIndicatorVertexCount > 0 {
-            encoder.setVertexBuffer(carryIndicatorBuffers[frameIndex % Renderer.inFlightBuffers], offset: 0, index: 0)
+            encoder.setVertexBuffer(carryIndicatorBuffers[renderBufferIndex], offset: 0, index: 0)
             encoder.setVertexBuffer(zeroInstanceBuffer, offset: 0, index: 2)
             encoder.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: carryIndicatorVertexCount)
         }
-        if !mapEditorEnabled {
+        if !mapEditorEnabled && !fogOfWarDisabled {
             encoder.setRenderPipelineState(fogPipeline)
             encoder.setDepthStencilState(fogDepthState)
             encoder.setVertexBuffer(planeBuffer, offset: 0, index: 0)
             encoder.setVertexBytes(&uniforms, length: MemoryLayout<Uniforms>.stride, index: 1)
-            encoder.setFragmentTexture(fogTexture, index: 0)
+            encoder.setFragmentTexture(fogTextures[renderBufferIndex], index: 0)
             encoder.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: 6)
+        }
+        if guiInstanceCount > 0 {
+            encoder.setRenderPipelineState(guiPipeline)
+            encoder.setDepthStencilState(fogDepthState)
+            encoder.setVertexBuffer(guiVertexBuffer, offset: 0, index: 0)
+            encoder.setVertexBuffer(guiInstanceBuffers[renderBufferIndex], offset: 0, index: 1)
+            encoder.setFragmentTexture(guiAtlasTexture, index: 0)
+            encoder.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: 6, instanceCount: guiInstanceCount)
         }
         drawMinimapTexture(encoder: encoder, viewSize: view.bounds.size)
         encoder.endEncoding()
@@ -1037,12 +1463,11 @@ extension Renderer {
     func drawMinimapTexture(encoder: MTLRenderCommandEncoder, viewSize: CGSize) {
         let size = Float(Renderer.minimapDisplaySize)
         let margin: Float = 14
-        let preferredBottom = Float(14 + 156 + 12)
         let viewWidth = Float(viewSize.width)
         let viewHeight = Float(viewSize.height)
         guard viewWidth > size + margin * 2, viewHeight > size + margin * 2 else { return }
         let left = viewWidth - size - margin
-        let bottom = max(margin, min(preferredBottom, viewHeight - size - margin))
+        let bottom = viewHeight - size - margin
         func clipX(_ x: Float) -> Float { x / viewWidth * 2 - 1 }
         func clipY(_ y: Float) -> Float { y / viewHeight * 2 - 1 }
         let x0 = clipX(left)
@@ -1062,21 +1487,129 @@ extension Renderer {
         vertices.withUnsafeBytes {
             encoder.setVertexBytes($0.baseAddress!, length: $0.count, index: 0)
         }
-        encoder.setFragmentTexture(minimapTexture, index: 0)
+        encoder.setFragmentTexture(minimapTextures[renderBufferIndex], index: 0)
         encoder.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: vertices.count)
+        drawMinimapCameraOutline(encoder: encoder, viewSize: viewSize, left: left, bottom: bottom, size: size)
     }
-    func drawBuildPreview(_ encoder: MTLRenderCommandEncoder) {
-        guard let kind = buildKind(for: pendingCommand),
-              kind == buildPreviewKind,
-              buildPreviewCell >= 0,
-              buildingBuffers.indices.contains(kind) else { return }
-        let center = Renderer.cellCenter(buildPreviewCell)
-        let tint = buildPreviewValid ? SIMD4<Float>(0.30, 1.00, 0.36, 0.56) : SIMD4<Float>(1.00, 0.20, 0.16, 0.56)
-        var instance = Instance(offset: SIMD4<Float>(center.x, center.y, center.z, 0), tint: tint)
+    func drawMinimapCameraOutline(encoder: MTLRenderCommandEncoder, viewSize: CGSize, left: Float, bottom: Float, size: Float) {
+        let aspect = Float(viewSize.width / viewSize.height)
+        let basis = cameraBasis()
+        let halfWidth = cameraHeight * aspect * 0.5
+        let halfHeight = cameraHeight * 0.5
+        let screenCorners: [(Float, Float)] = [(-1, -1), (1, -1), (1, 1), (-1, 1), (-1, -1)]
+        let color = SIMD4<Float>(1.0, 0.88, 0.22, 0.96)
+        let vertices = screenCorners.map { x, y -> Vertex in
+            let rayOrigin = basis.eye + basis.right * x * halfWidth + basis.up * y * halfHeight
+            let distance = -rayOrigin.y / basis.forward.y
+            let ground = rayOrigin + basis.forward * distance
+            let mapX = max(0, min(1, (ground.x + Renderer.terrainHalf) / (Renderer.terrainHalf * 2)))
+            let mapZ = max(0, min(1, (ground.z + Renderer.terrainHalf) / (Renderer.terrainHalf * 2)))
+            let pixelX = left + mapX * size
+            let pixelY = bottom + mapZ * size
+            let ndcX = pixelX / Float(viewSize.width) * 2 - 1
+            let ndcY = pixelY / Float(viewSize.height) * 2 - 1
+            return Vertex(ndcX, ndcY, 0, color)
+        }
+        var uniforms = Uniforms(
+            viewProjection: matrix_identity_float4x4,
+            offset: .zero,
+            lightDirection: SIMD4<Float>(0, 1, 0, 0),
+            cameraPosition: .zero,
+            lighting: .zero
+        )
+        var instance = Instance(offset: .zero, tint: SIMD4<Float>(repeating: 1))
+        encoder.setRenderPipelineState(pipeline)
         encoder.setDepthStencilState(fogDepthState)
-        encoder.setVertexBuffer(buildingBuffers[kind], offset: 0, index: 0)
+        vertices.withUnsafeBytes {
+            encoder.setVertexBytes($0.baseAddress!, length: $0.count, index: 0)
+        }
+        encoder.setVertexBytes(&uniforms, length: MemoryLayout<Uniforms>.stride, index: 1)
         encoder.setVertexBytes(&instance, length: MemoryLayout<Instance>.stride, index: 2)
-        encoder.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: buildingVertexCounts[kind], instanceCount: 1)
+        encoder.drawPrimitives(type: .lineStrip, vertexStart: 0, vertexCount: vertices.count)
+    }
+    func drawBuildPreview(_ encoder: MTLRenderCommandEncoder, uniforms: Uniforms) {
+        guard let kind = buildKind(for: pendingCommand) else { return }
+        var previewUniforms = uniforms
+        encoder.setRenderPipelineState(buildingPreviewPipeline)
+        encoder.setDepthStencilState(fogDepthState)
+        encoder.setVertexBytes(&previewUniforms, length: MemoryLayout<Uniforms>.stride, index: 1)
+        encoder.setFragmentBytes(&previewUniforms, length: MemoryLayout<Uniforms>.stride, index: 1)
+        encoder.setFragmentTexture(buildingMaterialTexture, index: 0)
+        encoder.setFragmentTexture(buildingNormalTexture, index: 1)
+        encoder.setFragmentTexture(buildingORMTexture, index: 2)
+
+        if !wallPreviewCells.isEmpty {
+            let meshIndex = kind == Renderer.wallKind ? Renderer.wallSegmentMesh : Renderer.palisadeSegmentMesh
+            let tint = wallPreviewValid ? SIMD4<Float>(0.30, 1.00, 0.36, 0.56) : SIMD4<Float>(1.00, 0.20, 0.16, 0.56)
+            for (index, cell) in wallPreviewCells.enumerated() {
+                let yaw = wallPreviewYaws.indices.contains(index) ? wallPreviewYaws[index] : buildPreviewYaw
+                drawBuildPreviewMesh(encoder, meshIndex: meshIndex, cell: cell, yaw: yaw, tint: tint)
+            }
+        } else if kind == buildPreviewKind, buildPreviewCell >= 0 {
+            let tint = buildPreviewValid ? SIMD4<Float>(0.30, 1.00, 0.36, 0.56) : SIMD4<Float>(1.00, 0.20, 0.16, 0.56)
+            drawBuildPreviewMesh(encoder, meshIndex: kind, cell: buildPreviewCell, yaw: buildPreviewYaw, tint: tint)
+        }
         encoder.setDepthStencilState(depthState)
+    }
+    func drawBuildPreviewMesh(_ encoder: MTLRenderCommandEncoder, meshIndex: Int, cell: Int, yaw: Float, tint: SIMD4<Float>) {
+        guard buildingBuffers.indices.contains(meshIndex),
+              buildingIndexBuffers.indices.contains(meshIndex),
+              buildingIndexCounts.indices.contains(meshIndex),
+              buildingMeshHeights.indices.contains(meshIndex) else { return }
+        let center = Renderer.cellCenter(cell)
+        var instance = BuildingInstance(
+            offset: SIMD4<Float>(center.x, center.y, center.z, yaw),
+            tint: tint,
+            construction: SIMD4<Float>(buildingMeshHeights[meshIndex], 1, 1, 0)
+        )
+        encoder.setVertexBuffer(buildingBuffers[meshIndex], offset: 0, index: 0)
+        encoder.setVertexBytes(&instance, length: MemoryLayout<BuildingInstance>.stride, index: 2)
+        encoder.drawIndexedPrimitives(
+            type: .triangle,
+            indexCount: buildingIndexCounts[meshIndex],
+            indexType: .uint16,
+            indexBuffer: buildingIndexBuffers[meshIndex],
+            indexBufferOffset: 0,
+            instanceCount: 1
+        )
+    }
+    static func pixelToNDC(_ rect: NSRect, viewSize: CGSize) -> SIMD4<Float> {
+        let vw = Float(viewSize.width)
+        let vh = Float(viewSize.height)
+        let ndcX = (Float(rect.minX) / vw) * 2 - 1
+        let ndcY = (Float(rect.minY) / vh) * 2 - 1
+        let ndcW = (Float(rect.width) / vw) * 2
+        let ndcH = (Float(rect.height) / vh) * 2
+        return SIMD4<Float>(ndcX, ndcY, ndcW, ndcH)
+    }
+    func updateGUI(viewSize: CGSize) {
+        var instances: [GUIInstance] = []
+        let vh = Float(viewSize.height)
+        let vw = Float(viewSize.width)
+        let margin: Float = 14
+
+        let minimapSize = Float(Renderer.minimapDisplaySize)
+        guard vw > minimapSize + margin * 2, vh > minimapSize + margin * 2 else {
+            guiInstanceCount = 0
+            return
+        }
+        let framePadding: Float = 10
+        let left = vw - minimapSize - margin
+        let bottom = vh - minimapSize - margin
+        let panelRect = NSRect(x: CGFloat(left - framePadding), y: CGFloat(bottom - framePadding),
+                               width: CGFloat(minimapSize + framePadding * 2), height: CGFloat(minimapSize + framePadding * 2))
+        instances.append(GUIInstance(
+            screenRect: Renderer.pixelToNDC(panelRect, viewSize: viewSize),
+            atlasRect: GUIAtlas.Panel.minimapBorder.uv(),
+            tint: SIMD4<Float>(1, 1, 1, 1)
+        ))
+
+        guiInstanceCount = instances.count
+        let buf = guiInstanceBuffers[renderBufferIndex]
+        instances.withUnsafeBytes {
+            guard $0.count <= buf.length else { assertionFailure("GUI buffer capacity exceeded"); return }
+            buf.contents().copyMemory(from: $0.baseAddress!, byteCount: $0.count)
+            didModify(buf, byteCount: $0.count)
+        }
     }
 }

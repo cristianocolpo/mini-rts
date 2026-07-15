@@ -1,0 +1,621 @@
+import Foundation
+
+public enum MultiplayerProtocol {
+    public static let version = 1
+    public static let maxPayloadBytes = 1_000_000
+    public static let maxCommandUnits = 720
+    public static let maxCommandKindBytes = 64
+    public static let maxClientNameBytes = 64
+    public static let maxRejectionReasonBytes = 256
+    public static let maxMatchEndReasonBytes = 64
+    public static let maxSnapshotUnits = 720
+    public static let maxSnapshotBuildings = 240
+    public static let maxSnapshotResources = 256
+    public static let maxSnapshotFactions = 4
+    public static let maxUnitKinds = 4
+    public static let maxBuildingKinds = 11
+    public static let maxResourceKinds = 4
+    public static let maxResourceStyles = 7
+    public static let maxBuildingLevel = 5
+    public static let maxUnitUpgradeLevel = 3
+    public static let maxBuildingGarrison = 32
+    public static let maxProductionQueue = 5
+    public static let maxMapCells = 192 * 192
+    public static let terrainHalf: Float = 96
+    public static let maxWorldHeight: Float = 128
+    public static let maxFrame = 1_000_000_000
+    public static let minimumUnitOrder = -11_000
+    public static let maxResourceAmount = 1_000_000_000
+    public static let maxPopulation = 1_000_000
+    public static let maxProductionTimer: Float = 3_600
+}
+
+public enum MultiplayerRole: Sendable {
+    case host
+    case client
+}
+
+public enum MultiplayerProtocolError: Error, Equatable, Sendable {
+    case unsupportedVersion(Int)
+    case invalidEnvelopePayloadCount(Int)
+    case emptyCommandKind
+    case commandKindTooLong(Int)
+    case tooManyCommandUnits(Int)
+    case invalidUnitID(Int)
+    case invalidCommandValue(field: String, value: Int)
+    case nonFiniteCoordinate(String)
+    case tooManySnapshotUnits(Int)
+    case tooManySnapshotBuildings(Int)
+    case tooManySnapshotResources(Int)
+    case tooManySnapshotValues(field: String, count: Int)
+    case invalidSnapshotValue(String)
+    case invalidHandshakeValue(String)
+    case stringTooLong(field: String, count: Int)
+}
+
+public struct MultiplayerHello: Codable, Equatable, Sendable {
+    public var protocolVersion: Int
+    public var clientName: String
+
+    public init(protocolVersion: Int = MultiplayerProtocol.version, clientName: String) {
+        self.protocolVersion = protocolVersion
+        self.clientName = clientName
+    }
+
+    fileprivate var validationError: MultiplayerProtocolError? {
+        if clientName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            return .invalidHandshakeValue("clientName")
+        }
+        if clientName.utf8.count > MultiplayerProtocol.maxClientNameBytes {
+            return .stringTooLong(field: "clientName", count: clientName.utf8.count)
+        }
+        return nil
+    }
+}
+
+public struct MultiplayerWelcome: Codable, Equatable, Sendable {
+    public var protocolVersion: Int
+    public var playerID: Int
+
+    public init(protocolVersion: Int = MultiplayerProtocol.version, playerID: Int) {
+        self.protocolVersion = protocolVersion
+        self.playerID = playerID
+    }
+
+    fileprivate var validationError: MultiplayerProtocolError? {
+        playerID > 0 ? nil : .invalidHandshakeValue("playerID")
+    }
+}
+
+public struct MultiplayerRejection: Codable, Equatable, Sendable {
+    public var protocolVersion: Int
+    public var reason: String
+
+    public init(protocolVersion: Int = MultiplayerProtocol.version, reason: String) {
+        self.protocolVersion = protocolVersion
+        self.reason = reason
+    }
+
+    fileprivate var validationError: MultiplayerProtocolError? {
+        if reason.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            return .invalidHandshakeValue("rejection.reason")
+        }
+        if reason.utf8.count > MultiplayerProtocol.maxRejectionReasonBytes {
+            return .stringTooLong(field: "rejection.reason", count: reason.utf8.count)
+        }
+        return nil
+    }
+}
+
+public struct MultiplayerMatchEnd: Codable, Equatable, Sendable {
+    public var reason: String
+    public var finalFrame: Int
+
+    public init(reason: String, finalFrame: Int) {
+        self.reason = reason
+        self.finalFrame = finalFrame
+    }
+
+    fileprivate var validationError: MultiplayerProtocolError? {
+        if reason.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            return .invalidHandshakeValue("matchEnd.reason")
+        }
+        if reason.utf8.count > MultiplayerProtocol.maxMatchEndReasonBytes {
+            return .stringTooLong(field: "matchEnd.reason", count: reason.utf8.count)
+        }
+        if !(0...MultiplayerProtocol.maxFrame).contains(finalFrame) {
+            return .invalidSnapshotValue("matchEnd.finalFrame")
+        }
+        return nil
+    }
+}
+
+public struct MultiplayerCommand: Codable, Equatable, Sendable {
+    public var kind: String
+    public var units: [Int]
+    public var x: Float
+    public var z: Float
+    public var endX: Float
+    public var endZ: Float
+    public var target: Int
+    public var unitKind: Int
+    public var building: Int
+    public var command: Int
+
+    public init(
+        kind: String,
+        units: [Int] = [],
+        x: Float = 0,
+        z: Float = 0,
+        endX: Float = 0,
+        endZ: Float = 0,
+        target: Int = -1,
+        unitKind: Int = -1,
+        building: Int = -1,
+        command: Int = -1
+    ) {
+        self.kind = kind
+        self.units = units
+        self.x = x
+        self.z = z
+        self.endX = endX
+        self.endZ = endZ
+        self.target = target
+        self.unitKind = unitKind
+        self.building = building
+        self.command = command
+    }
+
+    public var validationError: MultiplayerProtocolError? {
+        if kind.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            return .emptyCommandKind
+        }
+        if kind.utf8.count > MultiplayerProtocol.maxCommandKindBytes {
+            return .commandKindTooLong(kind.utf8.count)
+        }
+        if units.count > MultiplayerProtocol.maxCommandUnits {
+            return .tooManyCommandUnits(units.count)
+        }
+        if let invalidID = units.first(where: { $0 < 0 }) {
+            return .invalidUnitID(invalidID)
+        }
+        for (name, value) in coordinates where !value.isFinite {
+            return .nonFiniteCoordinate(name)
+        }
+        for (name, value) in optionalIndices where value < -1 {
+            return .invalidCommandValue(field: name, value: value)
+        }
+        return nil
+    }
+
+    public var isValid: Bool { validationError == nil }
+
+    public func validate() throws {
+        if let validationError {
+            throw validationError
+        }
+    }
+
+    private var coordinates: [(String, Float)] {
+        [("x", x), ("z", z), ("endX", endX), ("endZ", endZ)]
+    }
+
+    private var optionalIndices: [(String, Int)] {
+        [("target", target), ("unitKind", unitKind), ("building", building), ("command", command)]
+    }
+}
+
+public struct MultiplayerUnitState: Codable, Equatable, Sendable {
+    public var x: Float
+    public var y: Float
+    public var z: Float
+    public var kind: Int
+    public var health: Float
+    public var enemy: Bool
+    public var faction: Int
+    public var goal: Int
+    public var order: Int
+    public var attackMove: Bool
+    public var attackTarget: Int
+    public var holdPosition: Bool
+    public var patrolStart: Int
+    public var patrolEnd: Int
+    public var resourceTarget: Int
+    public var carrying: Int
+    public var carryingKind: Int
+    public var returningResource: Bool
+    public var garrisonedIn: Int
+    public var garrisonTarget: Int
+    public var constructionTarget: Int
+
+    public init(
+        x: Float,
+        y: Float,
+        z: Float,
+        kind: Int,
+        health: Float,
+        enemy: Bool,
+        faction: Int,
+        goal: Int,
+        order: Int,
+        attackMove: Bool,
+        attackTarget: Int,
+        holdPosition: Bool,
+        patrolStart: Int,
+        patrolEnd: Int,
+        resourceTarget: Int,
+        carrying: Int,
+        carryingKind: Int,
+        returningResource: Bool,
+        garrisonedIn: Int,
+        garrisonTarget: Int,
+        constructionTarget: Int
+    ) {
+        self.x = x
+        self.y = y
+        self.z = z
+        self.kind = kind
+        self.health = health
+        self.enemy = enemy
+        self.faction = faction
+        self.goal = goal
+        self.order = order
+        self.attackMove = attackMove
+        self.attackTarget = attackTarget
+        self.holdPosition = holdPosition
+        self.patrolStart = patrolStart
+        self.patrolEnd = patrolEnd
+        self.resourceTarget = resourceTarget
+        self.carrying = carrying
+        self.carryingKind = carryingKind
+        self.returningResource = returningResource
+        self.garrisonedIn = garrisonedIn
+        self.garrisonTarget = garrisonTarget
+        self.constructionTarget = constructionTarget
+    }
+
+    fileprivate func validationError(
+        unitCount: Int,
+        buildingCount: Int,
+        resourceCount: Int
+    ) -> MultiplayerProtocolError? {
+        let floats = [("unit.x", x), ("unit.y", y), ("unit.z", z), ("unit.health", health)]
+        if let invalid = floats.first(where: { !$0.1.isFinite }) {
+            return .invalidSnapshotValue(invalid.0)
+        }
+        guard validWorldPosition(x: x, y: y, z: z) else {
+            return .invalidSnapshotValue("unit.position")
+        }
+        guard (0...1).contains(health) else {
+            return .invalidSnapshotValue("unit.health")
+        }
+        guard (0..<MultiplayerProtocol.maxUnitKinds).contains(kind) else {
+            return .invalidSnapshotValue("unit.kind")
+        }
+        guard (0..<MultiplayerProtocol.maxSnapshotFactions).contains(faction) else {
+            return .invalidSnapshotValue("unit.faction")
+        }
+        guard validOptionalIndex(attackTarget, count: unitCount),
+              validOptionalIndex(resourceTarget, count: resourceCount),
+              validOptionalIndex(garrisonedIn, count: buildingCount),
+              validOptionalIndex(garrisonTarget, count: buildingCount),
+              validOptionalIndex(constructionTarget, count: buildingCount) else {
+            return .invalidSnapshotValue("unit.target")
+        }
+        guard validOptionalIndex(goal, count: MultiplayerProtocol.maxMapCells),
+              validOptionalIndex(patrolStart, count: MultiplayerProtocol.maxMapCells),
+              validOptionalIndex(patrolEnd, count: MultiplayerProtocol.maxMapCells),
+              (MultiplayerProtocol.minimumUnitOrder...MultiplayerProtocol.maxFrame).contains(order),
+              (0...MultiplayerProtocol.maxResourceAmount).contains(carrying),
+              carryingKind == -1 || (0..<MultiplayerProtocol.maxResourceKinds).contains(carryingKind) else {
+            return .invalidSnapshotValue("unit.order")
+        }
+        return nil
+    }
+}
+
+public struct MultiplayerBuildingState: Codable, Equatable, Sendable {
+    public var x: Float
+    public var y: Float
+    public var z: Float
+    public var kind: Int
+    public var level: Int
+    public var health: Float
+    public var enemy: Bool
+    public var faction: Int
+    public var garrison: [Int]
+    public var productionQueue: [Int]
+    public var productionTimer: Float
+    public var constructionProgress: Float
+    public var rotationY: Float
+    public var constructionGroup: Int
+
+    public init(
+        x: Float,
+        y: Float,
+        z: Float,
+        kind: Int,
+        level: Int,
+        health: Float,
+        enemy: Bool,
+        faction: Int,
+        garrison: [Int],
+        productionQueue: [Int],
+        productionTimer: Float,
+        constructionProgress: Float,
+        rotationY: Float,
+        constructionGroup: Int
+    ) {
+        self.x = x
+        self.y = y
+        self.z = z
+        self.kind = kind
+        self.level = level
+        self.health = health
+        self.enemy = enemy
+        self.faction = faction
+        self.garrison = garrison
+        self.productionQueue = productionQueue
+        self.productionTimer = productionTimer
+        self.constructionProgress = constructionProgress
+        self.rotationY = rotationY
+        self.constructionGroup = constructionGroup
+    }
+
+    fileprivate func validationError(unitCount: Int) -> MultiplayerProtocolError? {
+        let floats = [
+            ("building.x", x), ("building.y", y), ("building.z", z),
+            ("building.health", health), ("building.productionTimer", productionTimer),
+            ("building.constructionProgress", constructionProgress), ("building.rotationY", rotationY)
+        ]
+        if let invalid = floats.first(where: { !$0.1.isFinite }) {
+            return .invalidSnapshotValue(invalid.0)
+        }
+        guard validWorldPosition(x: x, y: y, z: z) else {
+            return .invalidSnapshotValue("building.position")
+        }
+        guard (0...1).contains(health),
+              (0...1).contains(constructionProgress),
+              (0...MultiplayerProtocol.maxProductionTimer).contains(productionTimer),
+              abs(rotationY) <= 10_000 else {
+            return .invalidSnapshotValue("building.state")
+        }
+        guard (0..<MultiplayerProtocol.maxBuildingKinds).contains(kind),
+              (0..<MultiplayerProtocol.maxSnapshotFactions).contains(faction),
+              (1...MultiplayerProtocol.maxBuildingLevel).contains(level),
+              (-1...MultiplayerProtocol.maxFrame).contains(constructionGroup) else {
+            return .invalidSnapshotValue("building.kind")
+        }
+        if garrison.count > MultiplayerProtocol.maxBuildingGarrison {
+            return .tooManySnapshotValues(field: "building.garrison", count: garrison.count)
+        }
+        if productionQueue.count > MultiplayerProtocol.maxProductionQueue {
+            return .tooManySnapshotValues(field: "building.productionQueue", count: productionQueue.count)
+        }
+        guard garrison.allSatisfy({ (0..<unitCount).contains($0) }),
+              productionQueue.allSatisfy({ (0..<MultiplayerProtocol.maxUnitKinds).contains($0) }) else {
+            return .invalidSnapshotValue("building.contents")
+        }
+        return nil
+    }
+}
+
+public struct MultiplayerResourceState: Codable, Equatable, Sendable {
+    public var x: Float
+    public var y: Float
+    public var z: Float
+    public var amount: Int
+    public var kind: Int
+    public var style: Int
+
+    public init(x: Float, y: Float, z: Float, amount: Int, kind: Int, style: Int) {
+        self.x = x
+        self.y = y
+        self.z = z
+        self.amount = amount
+        self.kind = kind
+        self.style = style
+    }
+
+    fileprivate var validationError: MultiplayerProtocolError? {
+        guard x.isFinite, y.isFinite, z.isFinite,
+              validWorldPosition(x: x, y: y, z: z) else {
+            return .invalidSnapshotValue("resource.position")
+        }
+        guard (0...MultiplayerProtocol.maxResourceAmount).contains(amount),
+              (0..<MultiplayerProtocol.maxResourceKinds).contains(kind),
+              (0..<MultiplayerProtocol.maxResourceStyles).contains(style) else {
+            return .invalidSnapshotValue("resource.kind")
+        }
+        return nil
+    }
+}
+
+public struct MultiplayerSnapshot: Codable, Equatable, Sendable {
+    public var frame: Int
+    public var units: [MultiplayerUnitState]
+    public var buildings: [MultiplayerBuildingState]
+    public var resourceAmounts: [Int]
+    public var resourceStock: [Int]
+    public var factionResourceStock: [[Int]]
+    public var factionPopulationCaps: [Int]
+    public var factionTeams: [Int]
+    public var unitUpgradeLevels: [Int]
+    public var populationCap: Int
+    public var resources: [MultiplayerResourceState]
+
+    public init(
+        frame: Int,
+        units: [MultiplayerUnitState],
+        buildings: [MultiplayerBuildingState],
+        resourceAmounts: [Int],
+        resourceStock: [Int],
+        factionResourceStock: [[Int]],
+        factionPopulationCaps: [Int],
+        factionTeams: [Int],
+        unitUpgradeLevels: [Int],
+        populationCap: Int,
+        resources: [MultiplayerResourceState] = []
+    ) {
+        self.frame = frame
+        self.units = units
+        self.buildings = buildings
+        self.resourceAmounts = resourceAmounts
+        self.resourceStock = resourceStock
+        self.factionResourceStock = factionResourceStock
+        self.factionPopulationCaps = factionPopulationCaps
+        self.factionTeams = factionTeams
+        self.unitUpgradeLevels = unitUpgradeLevels
+        self.populationCap = populationCap
+        self.resources = resources
+    }
+
+    public var validationError: MultiplayerProtocolError? {
+        if units.count > MultiplayerProtocol.maxSnapshotUnits {
+            return .tooManySnapshotUnits(units.count)
+        }
+        if buildings.count > MultiplayerProtocol.maxSnapshotBuildings {
+            return .tooManySnapshotBuildings(buildings.count)
+        }
+        if resources.count > MultiplayerProtocol.maxSnapshotResources {
+            return .tooManySnapshotResources(resources.count)
+        }
+        let resourceCount = resources.isEmpty ? resourceAmounts.count : resources.count
+        if resourceAmounts.count > MultiplayerProtocol.maxSnapshotResources {
+            return .tooManySnapshotValues(field: "resourceAmounts", count: resourceAmounts.count)
+        }
+        if resourceStock.count > MultiplayerProtocol.maxResourceKinds {
+            return .tooManySnapshotValues(field: "resourceStock", count: resourceStock.count)
+        }
+        if factionResourceStock.count > MultiplayerProtocol.maxSnapshotFactions {
+            return .tooManySnapshotValues(field: "factionResourceStock", count: factionResourceStock.count)
+        }
+        if factionResourceStock.contains(where: { $0.count > MultiplayerProtocol.maxResourceKinds }) {
+            return .tooManySnapshotValues(field: "factionResourceStock row", count: factionResourceStock.map(\.count).max() ?? 0)
+        }
+        if factionPopulationCaps.count > MultiplayerProtocol.maxSnapshotFactions {
+            return .tooManySnapshotValues(field: "factionPopulationCaps", count: factionPopulationCaps.count)
+        }
+        if factionTeams.count > MultiplayerProtocol.maxSnapshotFactions {
+            return .tooManySnapshotValues(field: "factionTeams", count: factionTeams.count)
+        }
+        if unitUpgradeLevels.count > MultiplayerProtocol.maxUnitKinds {
+            return .tooManySnapshotValues(field: "unitUpgradeLevels", count: unitUpgradeLevels.count)
+        }
+        let validResourceAmount = 0...MultiplayerProtocol.maxResourceAmount
+        if !(0...MultiplayerProtocol.maxFrame).contains(frame) ||
+            !(0...MultiplayerProtocol.maxPopulation).contains(populationCap) ||
+            resourceAmounts.contains(where: { !validResourceAmount.contains($0) }) ||
+            resourceStock.contains(where: { !validResourceAmount.contains($0) }) ||
+            factionResourceStock.joined().contains(where: { !validResourceAmount.contains($0) }) ||
+            factionPopulationCaps.contains(where: { !(0...MultiplayerProtocol.maxPopulation).contains($0) }) ||
+            factionTeams.contains(where: { !(0..<MultiplayerProtocol.maxSnapshotFactions).contains($0) }) ||
+            unitUpgradeLevels.contains(where: { !(0...MultiplayerProtocol.maxUnitUpgradeLevel).contains($0) }) {
+            return .invalidSnapshotValue("snapshot totals")
+        }
+        for unit in units {
+            if let error = unit.validationError(
+                unitCount: units.count,
+                buildingCount: buildings.count,
+                resourceCount: resourceCount
+            ) { return error }
+        }
+        for building in buildings {
+            if let error = building.validationError(unitCount: units.count) { return error }
+        }
+        if let error = resources.lazy.compactMap(\.validationError).first { return error }
+        return nil
+    }
+
+    public var isValid: Bool { validationError == nil }
+}
+
+private func validOptionalIndex(_ value: Int, count: Int) -> Bool {
+    value == -1 || (0..<count).contains(value)
+}
+
+private func validWorldPosition(x: Float, y: Float, z: Float) -> Bool {
+    abs(x) <= MultiplayerProtocol.terrainHalf &&
+        abs(z) <= MultiplayerProtocol.terrainHalf &&
+        abs(y) <= MultiplayerProtocol.maxWorldHeight
+}
+
+public struct MultiplayerEnvelope: Codable, Equatable, Sendable {
+    public var protocolVersion: Int
+    public var sequence: UInt32
+    public var hello: MultiplayerHello?
+    public var welcome: MultiplayerWelcome?
+    public var rejection: MultiplayerRejection?
+    public var command: MultiplayerCommand?
+    public var snapshot: MultiplayerSnapshot?
+    public var matchEnd: MultiplayerMatchEnd?
+
+    public init(
+        protocolVersion: Int = MultiplayerProtocol.version,
+        sequence: UInt32 = 0,
+        hello: MultiplayerHello? = nil,
+        welcome: MultiplayerWelcome? = nil,
+        rejection: MultiplayerRejection? = nil,
+        command: MultiplayerCommand? = nil,
+        snapshot: MultiplayerSnapshot? = nil,
+        matchEnd: MultiplayerMatchEnd? = nil
+    ) {
+        self.protocolVersion = protocolVersion
+        self.sequence = sequence
+        self.hello = hello
+        self.welcome = welcome
+        self.rejection = rejection
+        self.command = command
+        self.snapshot = snapshot
+        self.matchEnd = matchEnd
+    }
+
+    public static func makeHello(_ hello: MultiplayerHello, sequence: UInt32 = 0) -> MultiplayerEnvelope {
+        MultiplayerEnvelope(sequence: sequence, hello: hello)
+    }
+
+    public static func makeWelcome(_ welcome: MultiplayerWelcome, sequence: UInt32 = 0) -> MultiplayerEnvelope {
+        MultiplayerEnvelope(sequence: sequence, welcome: welcome)
+    }
+
+    public static func makeRejection(_ rejection: MultiplayerRejection, sequence: UInt32 = 0) -> MultiplayerEnvelope {
+        MultiplayerEnvelope(sequence: sequence, rejection: rejection)
+    }
+
+    public static func makeCommand(_ command: MultiplayerCommand, sequence: UInt32) -> MultiplayerEnvelope {
+        MultiplayerEnvelope(sequence: sequence, command: command)
+    }
+
+    public static func makeSnapshot(_ snapshot: MultiplayerSnapshot, sequence: UInt32) -> MultiplayerEnvelope {
+        MultiplayerEnvelope(sequence: sequence, snapshot: snapshot)
+    }
+
+    public static func makeMatchEnd(_ matchEnd: MultiplayerMatchEnd, sequence: UInt32) -> MultiplayerEnvelope {
+        MultiplayerEnvelope(sequence: sequence, matchEnd: matchEnd)
+    }
+
+    public var validationError: MultiplayerProtocolError? {
+        guard protocolVersion == MultiplayerProtocol.version else {
+            return .unsupportedVersion(protocolVersion)
+        }
+        let payloadCount = [hello != nil, welcome != nil, rejection != nil, command != nil, snapshot != nil, matchEnd != nil]
+            .filter { $0 }.count
+        guard payloadCount == 1 else {
+            return .invalidEnvelopePayloadCount(payloadCount)
+        }
+        if let error = hello?.validationError { return error }
+        if let error = welcome?.validationError { return error }
+        if let error = rejection?.validationError { return error }
+        if let error = command?.validationError { return error }
+        if let error = snapshot?.validationError { return error }
+        return matchEnd?.validationError
+    }
+
+    public var isValid: Bool { validationError == nil }
+
+    public func validate() throws {
+        if let validationError {
+            throw validationError
+        }
+    }
+}

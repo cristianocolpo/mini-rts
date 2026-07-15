@@ -6,9 +6,11 @@ import simd
 struct Vertex {
     var position: SIMD4<Float>
     var color: SIMD4<Float>
-    init(_ x: Float, _ y: Float, _ z: Float, _ color: SIMD4<Float>) {
+    var normal: SIMD4<Float>
+    init(_ x: Float, _ y: Float, _ z: Float, _ color: SIMD4<Float>, normal: SIMD3<Float> = SIMD3<Float>(0, 1, 0), lit: Bool = false) {
         self.position = SIMD4<Float>(x, y, z, 1)
         self.color = color
+        self.normal = SIMD4<Float>(normal.x, normal.y, normal.z, lit ? 1 : 0)
     }
 }
 struct TexturedVertex {
@@ -19,15 +21,65 @@ struct TexturedVertex {
         self.uv = SIMD4<Float>(u, v, 0, 0)
     }
 }
+struct BuildingVertex: Hashable {
+    var position: SIMD4<Float>
+    var normal: SIMD4<Float>
+    var uv: SIMD4<Float>
+    init(position: SIMD3<Float>, normal: SIMD3<Float>, uv: SIMD2<Float>) {
+        self.position = SIMD4<Float>(position.x, position.y, position.z, 1)
+        self.normal = SIMD4<Float>(normal.x, normal.y, normal.z, 0)
+        self.uv = SIMD4<Float>(uv.x, uv.y, 0, 0)
+    }
+}
+struct PackedBuildingVertex {
+    var px: Float
+    var py: Float
+    var pz: Float
+    var nx: Float
+    var ny: Float
+    var nz: Float
+    var u: Float
+    var v: Float
+    init(_ vertex: BuildingVertex) {
+        px = vertex.position.x
+        py = vertex.position.y
+        pz = vertex.position.z
+        nx = vertex.normal.x
+        ny = vertex.normal.y
+        nz = vertex.normal.z
+        u = vertex.uv.x
+        v = vertex.uv.y
+    }
+}
+struct BuildingInstance {
+    var offset: SIMD4<Float>
+    var tint: SIMD4<Float>
+    var construction: SIMD4<Float>
+}
 struct Uniforms {
     var viewProjection: simd_float4x4
     var offset: SIMD4<Float>
+    var lightDirection: SIMD4<Float>
+    var cameraPosition: SIMD4<Float>
+    var lighting: SIMD4<Float>
 }
 struct TexturedUniforms {
     var viewProjection: simd_float4x4
     var offset: SIMD4<Float>
     var atlasRect: SIMD4<Float>
     var tint: SIMD4<Float>
+}
+struct WaterUniforms {
+    var viewProjection: simd_float4x4
+    var cameraPosition: SIMD4<Float>
+    var lightDirection: SIMD4<Float>
+    var parameters: SIMD4<Float>
+}
+struct UnitUniforms {
+    var viewProjection: simd_float4x4
+    var lightDirection: SIMD4<Float>
+    var cameraPosition: SIMD4<Float>
+    var parameters: SIMD4<Float>
 }
 struct TexturedInstance {
     var offset: SIMD4<Float>
@@ -62,6 +114,10 @@ struct Unit {
     var returningResource = false
     var garrisonedIn = -1
     var garrisonTarget = -1
+    var constructionTarget = -1
+    var workBuilding = -1
+    var facing: Float = 0
+    var workAnimation: Int = UnitWorkAnimation.none.rawValue
 }
 struct Building {
     var position = SIMD3<Float>(0, 0, 0)
@@ -75,6 +131,9 @@ struct Building {
     var garrison: [Int] = []
     var productionQueue: [Int] = []
     var productionTimer: Float = 0
+    var constructionProgress: Float = 1
+    var rotationY: Float = 0
+    var constructionGroup = -1
 }
 struct ResourceNode {
     var position = SIMD3<Float>(0, 0, 0)
@@ -89,6 +148,66 @@ struct FactionProfile {
     var unitNames: [String]
     var banner: SIMD4<Float>
     var darkBanner: SIMD4<Float>
+}
+
+enum DiplomaticStatus: Int, CaseIterable {
+    case allied = 0
+    case neutral = 1
+    case hostile = 2
+
+    var label: String {
+        switch self {
+        case .allied: return "Alleato"
+        case .neutral: return "Neutrale"
+        case .hostile: return "Ostile"
+        }
+    }
+    var canAttack: Bool { self == .hostile }
+    var canTrade: Bool { self == .allied }
+}
+
+enum AIDifficulty: Int, CaseIterable {
+    case facile = 0
+    case medio = 1
+    case difficile = 2
+    case moltoDifficile = 3
+
+    var label: String {
+        switch self {
+        case .facile: return "Facile"
+        case .medio: return "Medio"
+        case .difficile: return "Difficile"
+        case .moltoDifficile: return "Molto difficile"
+        }
+    }
+
+    var thinkInterval: Float {
+        [3.0, 2.0, 1.35, 0.9][rawValue]
+    }
+    var startingResourcesMultiplier: Float {
+        [0.7, 1.0, 1.3, 1.8][rawValue]
+    }
+    var buildTimerMultiplier: Float {
+        [1.5, 1.0, 0.7, 0.5][rawValue]
+    }
+    var attackDistanceThreshold: Float {
+        [30, 50, 80, 120][rawValue]
+    }
+    var minMilitaryForAttack: Int {
+        [10, 6, 3, 1][rawValue]
+    }
+    var incomeMultiplier: Float {
+        [0.8, 1.0, 1.2, 1.5][rawValue]
+    }
+    var attackDelay: Float {
+        [60, 30, 15, 5][rawValue]
+    }
+    var learningRate: Float {
+        [0.015, 0.025, 0.035, 0.05][rawValue]
+    }
+    var startingPopulationCap: Int {
+        [50, 80, 110, 150][rawValue]
+    }
 }
 
 struct FlowSignature: Equatable {
@@ -143,7 +262,7 @@ struct FrameProfilerRow {
 }
 
 final class FrameProfiler {
-    let order = ["frame", "game", "grid", "workers", "production", "enemyAI", "combat", "flow", "pathPlan", "move", "pathPreview", "terrain", "units", "bars", "fog", "minimap", "encode"]
+    let order = ["frame", "game", "grid", "workers", "production", "enemyAI", "combat", "flow", "pathPlan", "move", "pathPreview", "terrain", "units", "bars", "fog", "minimap", "encode", "gpu"]
     var frameStart: Double = 0
     var current: [String: Double] = [:]
     var samples: [String: [Double]] = [:]
@@ -166,14 +285,18 @@ final class FrameProfiler {
         guard frameStart > 0 else { return }
         current["frame", default: 0] += CACurrentMediaTime() - frameStart
         for (name, value) in current {
-            var values = samples[name] ?? []
-            values.append(value)
-            if values.count > sampleLimit {
-                values.removeFirst(values.count - sampleLimit)
-            }
-            samples[name] = values
+            recordSample(name, value: value)
         }
         frameStart = 0
+    }
+
+    func recordSample(_ name: String, value: Double) {
+        var values = samples[name] ?? []
+        values.append(value)
+        if values.count > sampleLimit {
+            values.removeFirst(values.count - sampleLimit)
+        }
+        samples[name] = values
     }
 
     func rows() -> [FrameProfilerRow] {

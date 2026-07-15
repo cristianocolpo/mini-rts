@@ -10,11 +10,21 @@ extension Renderer {
             Vertex(h, 0, -h, color), Vertex(h, 0, h, color), Vertex(-h, 0, h, color)
         ]
     }
+    static func makeGUIQuad() -> [Vertex] {
+        return [
+            Vertex(0, 0, 0, SIMD4<Float>(0, 0, 0, 1)),
+            Vertex(1, 0, 0, SIMD4<Float>(1, 0, 0, 1)),
+            Vertex(0, 1, 0, SIMD4<Float>(0, 1, 0, 1)),
+            Vertex(1, 0, 0, SIMD4<Float>(1, 0, 0, 1)),
+            Vertex(1, 1, 0, SIMD4<Float>(1, 1, 0, 1)),
+            Vertex(0, 1, 0, SIMD4<Float>(0, 1, 0, 1))
+        ]
+    }
     static func makeTerrainTileMesh() -> [TexturedVertex] {
         let h = cellSize * 0.50
         return [
-            TexturedVertex(-h, 0, -h, 0, 0), TexturedVertex(h, 0, -h, 1, 0), TexturedVertex(-h, 0, h, 0, 1),
-            TexturedVertex(h, 0, -h, 1, 0), TexturedVertex(h, 0, h, 1, 1), TexturedVertex(-h, 0, h, 0, 1)
+            TexturedVertex(-h, 0, -h, 0, 0), TexturedVertex(h, 0, -h, 1, 0),
+            TexturedVertex(-h, 0, h, 0, 1), TexturedVertex(h, 0, h, 1, 1)
         ]
     }
     static func makeGrid() -> [Vertex] {
@@ -45,9 +55,38 @@ extension Renderer {
     }
     static func makeWaterMesh() -> [Vertex] {
         let h = cellSize * 0.50
-        let top = SIMD4<Float>(0.20, 0.58, 0.88, 0.86)
-        let side = SIMD4<Float>(0.08, 0.26, 0.46, 0.90)
-        return makeBox(halfX: h, halfZ: h, height: 0.08, top: top, side: side)
+        let segments = 3
+        var vertices: [Vertex] = []
+        for z in 0..<segments {
+            for x in 0..<segments {
+                let x0 = -h + Float(x) / Float(segments) * h * 2
+                let x1 = -h + Float(x + 1) / Float(segments) * h * 2
+                let z0 = -h + Float(z) / Float(segments) * h * 2
+                let z1 = -h + Float(z + 1) / Float(segments) * h * 2
+                let color = SIMD4<Float>(1, 1, 1, 1)
+                vertices += [
+                    Vertex(x0, 0, z0, color), Vertex(x1, 0, z0, color), Vertex(x0, 0, z1, color),
+                    Vertex(x1, 0, z0, color), Vertex(x1, 0, z1, color), Vertex(x0, 0, z1, color)
+                ]
+            }
+        }
+        return vertices
+    }
+    static func makeShadowMesh() -> [Vertex] {
+        let segments = 24
+        var vertices: [Vertex] = []
+        let center = SIMD4<Float>(0, 0, 0, 0.92)
+        let edge = SIMD4<Float>(0, 0, 0, 0)
+        for i in 0..<segments {
+            let a = Float(i) / Float(segments) * Float.pi * 2
+            let b = Float(i + 1) / Float(segments) * Float.pi * 2
+            vertices += [
+                Vertex(0, 0, 0, center),
+                Vertex(cos(a), 0, sin(a), edge),
+                Vertex(cos(b), 0, sin(b), edge)
+            ]
+        }
+        return vertices
     }
     static func makeMapObstacleMesh() -> [Vertex] {
         var v: [Vertex] = []
@@ -56,71 +95,82 @@ extension Renderer {
         v += shiftedBox(halfX: 0.16, halfZ: 0.14, height: 0.22, y: 0, x: 0.02, z: -0.28, top: SIMD4<Float>(0.78, 0.78, 0.82, 1), side: SIMD4<Float>(0.44, 0.44, 0.48, 1))
         return v
     }
-    static func makeUnitMeshes() -> [[Vertex]] {
-        [makeWorkerMesh(), makeInfantryMesh(), makeSiegeMesh(), makeSupportMesh()]
-    }
-    static func makeWorkerMesh() -> [Vertex] {
-        var v: [Vertex] = []
-        v += unitBody()
-        v += shiftedBox(halfX: 0.10, halfZ: 0.07, height: 0.16, y: 0.20, x: -0.20, z: 0, top: SIMD4<Float>(0.70, 0.76, 0.86, 1), side: SIMD4<Float>(0.44, 0.50, 0.62, 1))
-        v += shiftedBox(halfX: 0.10, halfZ: 0.07, height: 0.16, y: 0.20, x: 0.20, z: 0, top: SIMD4<Float>(0.70, 0.76, 0.86, 1), side: SIMD4<Float>(0.44, 0.50, 0.62, 1))
-        v += shiftedBox(halfX: 0.13, halfZ: 0.08, height: 0.05, y: 0.62, top: SIMD4<Float>(0.46, 0.28, 0.12, 1), side: SIMD4<Float>(0.28, 0.16, 0.08, 1))
-        v += shiftedBox(halfX: 0.07, halfZ: 0.26, height: 0.06, y: 0.25, x: 0.32, z: 0.05, top: SIMD4<Float>(0.78, 0.52, 0.20, 1), side: SIMD4<Float>(0.42, 0.28, 0.12, 1))
-        return v
-    }
-    static func makeInfantryMesh() -> [Vertex] {
-        var v = unitBody()
-        v += shiftedBox(halfX: 0.15, halfZ: 0.09, height: 0.09, y: 0.59, top: SIMD4<Float>(0.86, 0.88, 0.94, 1), side: SIMD4<Float>(0.42, 0.46, 0.54, 1))
-        v += shiftedBox(halfX: 0.07, halfZ: 0.22, height: 0.32, y: 0.18, x: -0.28, top: SIMD4<Float>(0.95, 0.92, 0.72, 1), side: SIMD4<Float>(0.50, 0.56, 0.70, 1))
-        v += shiftedBox(halfX: 0.035, halfZ: 0.035, height: 0.78, y: 0.08, x: 0.31, z: -0.05, top: SIMD4<Float>(0.92, 0.92, 0.96, 1), side: SIMD4<Float>(0.46, 0.48, 0.52, 1))
-        v += shiftedBox(halfX: 0.12, halfZ: 0.035, height: 0.05, y: 0.82, x: 0.31, z: -0.05, top: SIMD4<Float>(0.96, 0.96, 1.0, 1), side: SIMD4<Float>(0.54, 0.56, 0.62, 1))
-        return v
-    }
-    static func makeSiegeMesh() -> [Vertex] {
-        var v: [Vertex] = []
-        v += shiftedBox(halfX: 0.34, halfZ: 0.24, height: 0.24, y: 0.16, top: SIMD4<Float>(0.80, 0.62, 0.34, 1), side: SIMD4<Float>(0.42, 0.26, 0.12, 1))
-        v += shiftedBox(halfX: 0.16, halfZ: 0.18, height: 0.18, y: 0.40, x: -0.06, top: SIMD4<Float>(0.70, 0.72, 0.78, 1), side: SIMD4<Float>(0.36, 0.38, 0.44, 1))
-        v += shiftedBox(halfX: 0.08, halfZ: 0.06, height: 0.08, y: 0.12, x: -0.24, z: -0.26, top: SIMD4<Float>(0.16, 0.16, 0.18, 1), side: SIMD4<Float>(0.08, 0.08, 0.09, 1))
-        v += shiftedBox(halfX: 0.08, halfZ: 0.06, height: 0.08, y: 0.12, x: 0.24, z: -0.26, top: SIMD4<Float>(0.16, 0.16, 0.18, 1), side: SIMD4<Float>(0.08, 0.08, 0.09, 1))
-        v += shiftedBox(halfX: 0.08, halfZ: 0.06, height: 0.08, y: 0.12, x: -0.24, z: 0.26, top: SIMD4<Float>(0.16, 0.16, 0.18, 1), side: SIMD4<Float>(0.08, 0.08, 0.09, 1))
-        v += shiftedBox(halfX: 0.08, halfZ: 0.06, height: 0.08, y: 0.12, x: 0.24, z: 0.26, top: SIMD4<Float>(0.16, 0.16, 0.18, 1), side: SIMD4<Float>(0.08, 0.08, 0.09, 1))
-        v += shiftedBox(halfX: 0.42, halfZ: 0.05, height: 0.07, y: 0.44, x: 0.34, top: SIMD4<Float>(0.86, 0.66, 0.32, 1), side: SIMD4<Float>(0.48, 0.30, 0.12, 1))
-        return v
-    }
-    static func makeSupportMesh() -> [Vertex] {
-        var v: [Vertex] = []
-        v += shiftedBox(halfX: 0.07, halfZ: 0.05, height: 0.14, y: 0.02, x: -0.07, top: SIMD4<Float>(0.30, 0.24, 0.34, 1), side: SIMD4<Float>(0.18, 0.14, 0.22, 1))
-        v += shiftedBox(halfX: 0.07, halfZ: 0.05, height: 0.14, y: 0.02, x: 0.07, top: SIMD4<Float>(0.30, 0.24, 0.34, 1), side: SIMD4<Float>(0.18, 0.14, 0.22, 1))
-        v += shiftedBox(halfX: 0.15, halfZ: 0.12, height: 0.28, y: 0.18, top: SIMD4<Float>(0.92, 0.86, 1.0, 1), side: SIMD4<Float>(0.48, 0.38, 0.74, 1))
-        v += shiftedBox(halfX: 0.06, halfZ: 0.06, height: 0.82, y: 0.02, x: 0.30, z: 0.02, top: SIMD4<Float>(0.82, 0.64, 0.30, 1), side: SIMD4<Float>(0.44, 0.28, 0.12, 1))
-        v += shiftedBox(halfX: 0.15, halfZ: 0.05, height: 0.18, y: 0.67, x: 0.30, z: 0.02, top: SIMD4<Float>(0.96, 0.92, 1.0, 1), side: SIMD4<Float>(0.62, 0.52, 0.82, 1))
-        v += shiftedBox(halfX: 0.10, halfZ: 0.07, height: 0.12, y: 0.50, top: SIMD4<Float>(1.00, 0.82, 0.58, 1), side: SIMD4<Float>(0.72, 0.48, 0.30, 1))
-        return v
-    }
-    static func unitBody() -> [Vertex] {
-        var v: [Vertex] = []
-        v += shiftedBox(halfX: 0.15, halfZ: 0.11, height: 0.30, y: 0.18, top: SIMD4<Float>(0.92, 0.96, 1.0, 1), side: SIMD4<Float>(0.52, 0.58, 0.68, 1))
-        v += shiftedBox(halfX: 0.10, halfZ: 0.08, height: 0.12, y: 0.49, top: SIMD4<Float>(1.00, 0.82, 0.58, 1), side: SIMD4<Float>(0.72, 0.48, 0.30, 1))
-        v += shiftedBox(halfX: 0.07, halfZ: 0.05, height: 0.16, y: 0.02, x: -0.08, top: SIMD4<Float>(0.30, 0.26, 0.22, 1), side: SIMD4<Float>(0.18, 0.16, 0.14, 1))
-        v += shiftedBox(halfX: 0.07, halfZ: 0.05, height: 0.16, y: 0.02, x: 0.08, top: SIMD4<Float>(0.30, 0.26, 0.22, 1), side: SIMD4<Float>(0.18, 0.16, 0.14, 1))
-        return v
-    }
     static func makeBuildingMeshes() -> [[Vertex]] {
-        [makeBaseMesh(), makeBarracksMesh(), makeTowerMesh()]
+        [
+            makeBaseMesh(), makeBarracksMesh(), makeTowerMesh(), makeFoodFieldMesh(), makeLivestockMesh(),
+            makePalisadeMesh(stone: false), makePalisadeMesh(stone: true), makeMineMesh(),
+            makeDepotMesh(), makePortMesh()
+        ]
+    }
+    static func makePalisadeMesh(stone: Bool) -> [Vertex] {
+        var v: [Vertex] = []
+        let top = stone ? SIMD4<Float>(0.78, 0.76, 0.68, 1) : SIMD4<Float>(0.64, 0.40, 0.18, 1)
+        let side = stone ? SIMD4<Float>(0.42, 0.40, 0.36, 1) : SIMD4<Float>(0.34, 0.20, 0.09, 1)
+        let height: Float = stone ? 1.55 : 1.15
+        let positions: [Float] = [-1.8, -1.2, -0.6, 0, 0.6, 1.2, 1.8]
+        for p in positions {
+            if stone || abs(p) > 0.35 {
+                v += shiftedBox(halfX: stone ? 0.30 : 0.16, halfZ: 0.22, height: height, y: 0, x: p, z: -1.75, top: top, side: side)
+            }
+            v += shiftedBox(halfX: stone ? 0.30 : 0.16, halfZ: 0.22, height: height, y: 0, x: p, z: 1.75, top: top, side: side)
+            v += shiftedBox(halfX: 0.22, halfZ: stone ? 0.30 : 0.16, height: height, y: 0, x: -1.75, z: p, top: top, side: side)
+            v += shiftedBox(halfX: 0.22, halfZ: stone ? 0.30 : 0.16, height: height, y: 0, x: 1.75, z: p, top: top, side: side)
+        }
+        if !stone {
+            v += shiftedBox(halfX: 0.72, halfZ: 0.12, height: 0.62, y: 0.12, z: -1.92, top: top, side: side)
+        }
+        return v
+    }
+    static func makeMineMesh() -> [Vertex] {
+        var v = makeStonePileMesh(gold: true)
+        let timberTop = SIMD4<Float>(0.48, 0.30, 0.14, 1)
+        let timberSide = SIMD4<Float>(0.26, 0.16, 0.08, 1)
+        v += shiftedBox(halfX: 0.18, halfZ: 0.18, height: 1.45, y: 0.12, x: -0.82, z: 1.12, top: timberTop, side: timberSide)
+        v += shiftedBox(halfX: 0.18, halfZ: 0.18, height: 1.45, y: 0.12, x: 0.82, z: 1.12, top: timberTop, side: timberSide)
+        v += shiftedBox(halfX: 1.02, halfZ: 0.20, height: 0.24, y: 1.48, z: 1.12, top: timberTop, side: timberSide)
+        v += shiftedBox(halfX: 0.58, halfZ: 0.08, height: 0.72, y: 0.18, z: 1.28, top: SIMD4<Float>(0.08, 0.08, 0.09, 1), side: SIMD4<Float>(0.03, 0.03, 0.04, 1))
+        for x in [-0.46, 0.46] as [Float] {
+            v += shiftedBox(halfX: 0.04, halfZ: 1.45, height: 0.05, y: 0.08, x: x, z: 1.55, top: SIMD4<Float>(0.42, 0.34, 0.24, 1), side: timberSide)
+        }
+        return v
+    }
+    static func makeDepotMesh() -> [Vertex] {
+        var v: [Vertex] = []
+        v += shiftedBox(halfX: 1.9, halfZ: 1.45, height: 0.28, y: 0, top: SIMD4<Float>(0.62, 0.42, 0.22, 1), side: SIMD4<Float>(0.32, 0.20, 0.10, 1))
+        v += shiftedBox(halfX: 1.55, halfZ: 1.15, height: 0.95, y: 0.28, top: SIMD4<Float>(0.88, 0.72, 0.48, 1), side: SIMD4<Float>(0.50, 0.32, 0.18, 1))
+        v += shiftedBox(halfX: 1.82, halfZ: 1.38, height: 0.30, y: 1.23, top: SIMD4<Float>(0.58, 0.24, 0.14, 1), side: SIMD4<Float>(0.34, 0.12, 0.08, 1))
+        for x in [-1.45, 1.45] as [Float] {
+            v += shiftedBox(halfX: 0.34, halfZ: 0.34, height: 0.62, y: 0.16, x: x, z: 1.36, top: SIMD4<Float>(0.80, 0.62, 0.30, 1), side: SIMD4<Float>(0.42, 0.28, 0.12, 1))
+        }
+        return v
+    }
+    static func makePortMesh() -> [Vertex] {
+        var v: [Vertex] = []
+        let woodTop = SIMD4<Float>(0.64, 0.42, 0.20, 1)
+        let woodSide = SIMD4<Float>(0.34, 0.20, 0.10, 1)
+        v += shiftedBox(halfX: 2.1, halfZ: 1.35, height: 0.22, y: 0.12, top: woodTop, side: woodSide)
+        for x in [-1.8, -0.6, 0.6, 1.8] as [Float] {
+            for z in [-1.1, 1.1] as [Float] {
+                v += shiftedBox(halfX: 0.12, halfZ: 0.12, height: 1.0, y: -0.30, x: x, z: z, top: woodTop, side: woodSide)
+            }
+        }
+        v += shiftedBox(halfX: 0.72, halfZ: 0.72, height: 0.86, y: 0.34, x: -0.9, top: SIMD4<Float>(0.90, 0.82, 0.64, 1), side: SIMD4<Float>(0.54, 0.42, 0.28, 1))
+        v += shiftedBox(halfX: 0.90, halfZ: 0.88, height: 0.24, y: 1.20, x: -0.9, top: SIMD4<Float>(0.58, 0.24, 0.14, 1), side: SIMD4<Float>(0.34, 0.12, 0.08, 1))
+        return v
     }
     static func makeBaseMesh() -> [Vertex] {
         var v: [Vertex] = []
-        v += shiftedBox(halfX: 2.15, halfZ: 1.95, height: 0.28, y: 0, top: SIMD4<Float>(0.86, 0.90, 0.98, 1), side: SIMD4<Float>(0.42, 0.48, 0.62, 1))
-        v += shiftedBox(halfX: 1.62, halfZ: 1.36, height: 0.70, y: 0.28, top: SIMD4<Float>(0.94, 0.97, 1, 1), side: SIMD4<Float>(0.50, 0.58, 0.74, 1))
-        v += shiftedBox(halfX: 1.16, halfZ: 0.94, height: 0.48, y: 0.98, top: SIMD4<Float>(0.82, 0.90, 1, 1), side: SIMD4<Float>(0.42, 0.50, 0.68, 1))
-        v += shiftedBox(halfX: 0.62, halfZ: 0.56, height: 0.42, y: 1.46, top: SIMD4<Float>(0.96, 0.98, 1, 1), side: SIMD4<Float>(0.54, 0.64, 0.78, 1))
-        for (x, z) in [(-1.62, -1.42), (1.62, -1.42), (-1.62, 1.42), (1.62, 1.42)] as [(Float, Float)] {
-            v += shiftedBox(halfX: 0.26, halfZ: 0.26, height: 0.92, y: 0.28, x: x, z: z, top: SIMD4<Float>(0.92, 0.96, 1, 1), side: SIMD4<Float>(0.44, 0.52, 0.66, 1))
-            v += shiftedBox(halfX: 0.34, halfZ: 0.34, height: 0.16, y: 1.20, x: x, z: z, top: SIMD4<Float>(1, 1, 1, 1), side: SIMD4<Float>(0.50, 0.58, 0.70, 1))
-        }
-        v += shiftedBox(halfX: 0.38, halfZ: 0.08, height: 0.44, y: 0.28, z: 1.37, top: SIMD4<Float>(0.72, 0.52, 0.28, 1), side: SIMD4<Float>(0.36, 0.22, 0.12, 1))
-        v += shiftedBox(halfX: 0.18, halfZ: 0.12, height: 0.50, y: 1.88, top: SIMD4<Float>(1, 0.86, 0.30, 1), side: SIMD4<Float>(0.66, 0.42, 0.10, 1))
-        v += shiftedBox(halfX: 0.42, halfZ: 0.04, height: 0.22, y: 2.22, x: 0.24, top: SIMD4<Float>(0.95, 0.25, 0.18, 1), side: SIMD4<Float>(0.54, 0.12, 0.10, 1))
+        let plaster = SIMD4<Float>(0.86, 0.82, 0.68, 1)
+        let plasterSide = SIMD4<Float>(0.58, 0.52, 0.42, 1)
+        let roof = SIMD4<Float>(0.66, 0.27, 0.14, 1)
+        v += shiftedBox(halfX: 2.10, halfZ: 1.82, height: 0.20, y: 0, top: SIMD4<Float>(0.76, 0.72, 0.62, 1), side: plasterSide)
+        v += shiftedBox(halfX: 1.18, halfZ: 1.28, height: 1.42, y: 0.20, top: plaster, side: plasterSide)
+        v += shiftedBox(halfX: 0.72, halfZ: 0.92, height: 0.92, y: 0.20, x: -1.42, z: 0.16, top: plaster, side: plasterSide)
+        v += shiftedBox(halfX: 0.64, halfZ: 0.82, height: 0.78, y: 0.20, x: 1.38, z: 0.34, top: plaster, side: plasterSide)
+        v += shiftedBox(halfX: 1.36, halfZ: 1.46, height: 0.28, y: 1.62, top: roof, side: SIMD4<Float>(0.42, 0.14, 0.08, 1))
+        v += shiftedBox(halfX: 0.88, halfZ: 1.06, height: 0.24, y: 1.12, x: -1.42, z: 0.16, top: roof, side: SIMD4<Float>(0.42, 0.14, 0.08, 1))
+        v += shiftedBox(halfX: 0.80, halfZ: 0.96, height: 0.22, y: 0.98, x: 1.38, z: 0.34, top: roof, side: SIMD4<Float>(0.42, 0.14, 0.08, 1))
+        v += shiftedBox(halfX: 0.34, halfZ: 0.08, height: 0.72, y: 0.20, z: 1.29, top: SIMD4<Float>(0.42, 0.24, 0.12, 1), side: SIMD4<Float>(0.24, 0.12, 0.06, 1))
         return v
     }
     static func makeBarracksMesh() -> [Vertex] {
@@ -162,104 +212,328 @@ extension Renderer {
             makeStonePileMesh(gold: false),
             makeStonePileMesh(gold: true),
             makeLivestockMesh(),
-            makeOrchardMesh()
+            makeOrchardMesh(),
+            makeFishShoalMesh()
         ]
     }
     static func makeFoodFieldMesh() -> [Vertex] {
         var v: [Vertex] = []
-        v += shiftedBox(halfX: 1.42, halfZ: 1.42, height: 0.08, y: 0, top: SIMD4<Float>(0.34, 0.22, 0.12, 1), side: SIMD4<Float>(0.20, 0.13, 0.08, 1))
-        let rows: [Float] = [-1.02, -0.52, -0.02, 0.48, 0.98]
-        for z in rows {
-            v += shiftedBox(halfX: 1.18, halfZ: 0.08, height: 0.18, y: 0.08, z: z, top: SIMD4<Float>(0.42, 0.86, 0.28, 1), side: SIMD4<Float>(0.20, 0.50, 0.16, 1))
-        }
-        for x in [-0.74, 0.0, 0.74] as [Float] {
-            v += shiftedBox(halfX: 0.16, halfZ: 0.16, height: 0.28, y: 0.10, x: x, z: 1.22, top: SIMD4<Float>(0.96, 0.78, 0.28, 1), side: SIMD4<Float>(0.70, 0.48, 0.16, 1))
+        v += makeGroundPatch(radius: 1.46, color: SIMD4<Float>(0.32, 0.20, 0.09, 1), seed: 2)
+        let rows: [Float] = [-1.12, -0.84, -0.56, -0.28, 0, 0.28, 0.56, 0.84, 1.12]
+        for (row, z) in rows.enumerated() {
+            for column in 0..<9 {
+                let x = -1.12 + Float(column) * 0.28 + (row.isMultiple(of: 2) ? 0.025 : -0.025)
+                let variation = Float((row * 11 + column * 7) % 9) / 8
+                v += makeWheatPlant(x: x, z: z, height: 0.64 + variation * 0.18, lean: (variation - 0.5) * 0.09)
+            }
         }
         return v
     }
     static func makeWoodForestMesh() -> [Vertex] {
         var v: [Vertex] = []
-        v += shiftedBox(halfX: 1.48, halfZ: 1.48, height: 0.05, y: 0, top: SIMD4<Float>(0.12, 0.34, 0.16, 1), side: SIMD4<Float>(0.08, 0.20, 0.10, 1))
+        v += makeGroundPatch(radius: 1.48, color: SIMD4<Float>(0.16, 0.35, 0.13, 1), seed: 5)
         let trees: [(Float, Float, Float, SIMD4<Float>)] = [
-            (-0.88, -0.76, 0.72, SIMD4<Float>(0.08, 0.42, 0.18, 1)),
-            (0.18, -0.94, 0.88, SIMD4<Float>(0.10, 0.50, 0.22, 1)),
-            (0.94, -0.26, 0.66, SIMD4<Float>(0.06, 0.34, 0.16, 1)),
-            (-0.42, 0.22, 0.96, SIMD4<Float>(0.12, 0.54, 0.24, 1)),
-            (0.70, 0.78, 0.76, SIMD4<Float>(0.09, 0.44, 0.20, 1)),
-            (-1.04, 0.86, 0.62, SIMD4<Float>(0.07, 0.36, 0.17, 1))
+            (-0.82, -0.72, 1.18, SIMD4<Float>(0.24, 0.53, 0.18, 1)),
+            (0.22, -0.82, 1.34, SIMD4<Float>(0.30, 0.62, 0.21, 1)),
+            (0.86, -0.18, 1.06, SIMD4<Float>(0.22, 0.48, 0.17, 1)),
+            (-0.40, 0.24, 1.44, SIMD4<Float>(0.34, 0.68, 0.23, 1)),
+            (0.64, 0.78, 1.20, SIMD4<Float>(0.27, 0.57, 0.19, 1)),
+            (-0.94, 0.84, 0.98, SIMD4<Float>(0.23, 0.50, 0.18, 1))
         ]
-        for tree in trees {
-            v += makeVoxelTree(x: tree.0, z: tree.1, trunkHeight: tree.2, crown: tree.3)
+        for (index, tree) in trees.enumerated() {
+            v += makeResourceTree(x: tree.0, z: tree.1, trunkHeight: tree.2, crown: tree.3, seed: index + 10)
         }
         return v
     }
     static func makeLivestockMesh() -> [Vertex] {
         var v: [Vertex] = []
-        v += shiftedBox(halfX: 1.42, halfZ: 1.42, height: 0.05, y: 0, top: SIMD4<Float>(0.36, 0.50, 0.20, 1), side: SIMD4<Float>(0.18, 0.28, 0.12, 1))
-        let woodTop = SIMD4<Float>(0.66, 0.42, 0.18, 1)
-        let woodSide = SIMD4<Float>(0.38, 0.22, 0.10, 1)
-        for x in [-1.24, 1.24] as [Float] {
-            for z in [-1.24, 1.24] as [Float] {
-                v += shiftedBox(halfX: 0.07, halfZ: 0.07, height: 0.50, y: 0.05, x: x, z: z, top: woodTop, side: woodSide)
+        v += makeGroundPatch(radius: 1.46, color: SIMD4<Float>(0.25, 0.39, 0.14, 1), seed: 8)
+        let wood = SIMD4<Float>(0.43, 0.25, 0.10, 1)
+        let corners = [SIMD3<Float>(-1.28, 0.04, -1.28), SIMD3<Float>(1.28, 0.04, -1.28), SIMD3<Float>(1.28, 0.04, 1.28), SIMD3<Float>(-1.28, 0.04, 1.28)]
+        for corner in corners {
+            v += makeBeam(from: corner, to: corner + SIMD3<Float>(0, 0.66, 0), radius: 0.065, endRadius: 0.045, color: wood, segments: 7)
+        }
+        for index in corners.indices {
+            let next = corners[(index + 1) % corners.count]
+            for height in [Float(0.28), Float(0.52)] {
+                v += makeBeam(from: corners[index] + SIMD3<Float>(0, height, 0), to: next + SIMD3<Float>(0, height, 0), radius: 0.038, color: wood, segments: 6)
             }
         }
-        v += shiftedBox(halfX: 1.24, halfZ: 0.04, height: 0.12, y: 0.30, z: -1.24, top: woodTop, side: woodSide)
-        v += shiftedBox(halfX: 1.24, halfZ: 0.04, height: 0.12, y: 0.30, z: 1.24, top: woodTop, side: woodSide)
-        v += shiftedBox(halfX: 0.04, halfZ: 1.24, height: 0.12, y: 0.30, x: -1.24, top: woodTop, side: woodSide)
-        v += shiftedBox(halfX: 0.04, halfZ: 1.24, height: 0.12, y: 0.30, x: 1.24, top: woodTop, side: woodSide)
-        v += makeVoxelAnimal(x: -0.38, z: -0.18, body: SIMD4<Float>(0.92, 0.88, 0.78, 1), head: SIMD4<Float>(0.42, 0.24, 0.12, 1))
-        v += makeVoxelAnimal(x: 0.56, z: 0.42, body: SIMD4<Float>(0.96, 0.96, 0.92, 1), head: SIMD4<Float>(0.78, 0.68, 0.56, 1))
+        v += rotateY(makeSheep(scale: 0.88, wool: SIMD4<Float>(0.88, 0.84, 0.73, 1)), angle: -0.30, offset: SIMD3<Float>(-0.42, 0.02, -0.24))
+        v += rotateY(makeSheep(scale: 0.78, wool: SIMD4<Float>(0.96, 0.94, 0.86, 1)), angle: 2.55, offset: SIMD3<Float>(0.54, 0.02, 0.46))
         return v
     }
     static func makeOrchardMesh() -> [Vertex] {
         var v: [Vertex] = []
-        v += shiftedBox(halfX: 1.42, halfZ: 1.42, height: 0.05, y: 0, top: SIMD4<Float>(0.16, 0.38, 0.16, 1), side: SIMD4<Float>(0.08, 0.22, 0.10, 1))
-        let fruits = SIMD4<Float>(0.95, 0.20, 0.12, 1)
-        for (x, z) in [(-0.82, -0.72), (0.76, -0.68), (-0.72, 0.76), (0.82, 0.70)] as [(Float, Float)] {
-            v += makeVoxelTree(x: x, z: z, trunkHeight: 0.48, crown: SIMD4<Float>(0.18, 0.58, 0.22, 1), fruit: fruits)
+        v += makeGroundPatch(radius: 1.46, color: SIMD4<Float>(0.18, 0.37, 0.12, 1), seed: 13)
+        let fruit = SIMD4<Float>(0.92, 0.12, 0.05, 1)
+        let trees: [(Float, Float, Float)] = [(-0.78, -0.70, 0.88), (0.76, -0.64, 0.96), (-0.68, 0.74, 0.92), (0.80, 0.70, 0.84)]
+        for (index, tree) in trees.enumerated() {
+            v += makeResourceTree(
+                x: tree.0,
+                z: tree.1,
+                trunkHeight: tree.2,
+                crown: SIMD4<Float>(0.31, 0.56, 0.16, 1),
+                seed: index + 30,
+                fruit: fruit,
+                crownScale: 0.78
+            )
         }
         return v
+    }
+    static func makeFishShoalMesh() -> [Vertex] {
+        let fish: [(Float, Float, Float, Float, Float)] = [
+            (-0.92, -0.52, 0.04, 0.18, 0.82), (-0.28, -0.74, 0.07, -0.12, 0.72),
+            (0.48, -0.58, 0.03, 0.26, 0.88), (0.92, -0.12, 0.08, -0.22, 0.68),
+            (-0.64, 0.06, 0.06, 0.34, 0.76), (0.02, -0.02, 0.10, -0.08, 1.0),
+            (0.58, 0.28, 0.05, 0.16, 0.78), (-0.82, 0.62, 0.09, -0.28, 0.70),
+            (-0.12, 0.68, 0.04, 0.30, 0.86), (0.76, 0.74, 0.07, -0.14, 0.72)
+        ]
+        var vertices: [Vertex] = []
+        for (index, item) in fish.enumerated() {
+            let blue = SIMD4<Float>(0.18, 0.48 + Float(index % 3) * 0.07, 0.66, 0.94)
+            let silver = SIMD4<Float>(0.58, 0.78, 0.82, 0.96)
+            var mesh = makeFacetedEllipsoid(
+                center: SIMD3<Float>(0, 0.055, 0),
+                radii: SIMD3<Float>(0.27, 0.065, 0.10) * item.4,
+                bottomColor: blue,
+                topColor: silver,
+                segments: 7,
+                rings: 3,
+                irregularity: 0.04,
+                seed: 90 + index
+            )
+            let scale = item.4
+            appendTriangle(&mesh,
+                SIMD3<Float>(-0.22 * scale, 0.055, 0),
+                SIMD3<Float>(-0.43 * scale, 0.16 * scale, 0),
+                SIMD3<Float>(-0.43 * scale, -0.04 * scale, 0), blue)
+            appendTriangle(&mesh,
+                SIMD3<Float>(-0.02 * scale, 0.105 * scale, 0),
+                SIMD3<Float>(0.08 * scale, 0.19 * scale, 0),
+                SIMD3<Float>(0.16 * scale, 0.095 * scale, 0), blue)
+            vertices += rotateY(mesh, angle: item.3, offset: SIMD3<Float>(item.0, item.2, item.1))
+        }
+        return vertices
     }
     static func makeStonePileMesh(gold: Bool) -> [Vertex] {
         var v: [Vertex] = []
-        let top = gold ? SIMD4<Float>(1.00, 0.78, 0.18, 1) : SIMD4<Float>(0.72, 0.76, 0.82, 1)
-        let side = gold ? SIMD4<Float>(0.68, 0.46, 0.08, 1) : SIMD4<Float>(0.42, 0.46, 0.52, 1)
-        let base = gold ? SIMD4<Float>(0.30, 0.24, 0.12, 1) : SIMD4<Float>(0.22, 0.24, 0.28, 1)
-        v += shiftedBox(halfX: 1.20, halfZ: 1.10, height: 0.08, y: 0, top: base, side: base)
+        let light = gold ? SIMD4<Float>(0.74, 0.68, 0.56, 1) : SIMD4<Float>(0.82, 0.84, 0.85, 1)
+        let dark = gold ? SIMD4<Float>(0.39, 0.36, 0.32, 1) : SIMD4<Float>(0.46, 0.49, 0.51, 1)
+        v += makeGroundPatch(radius: 1.28, color: gold ? SIMD4<Float>(0.22, 0.18, 0.12, 1) : SIMD4<Float>(0.22, 0.23, 0.22, 1), seed: gold ? 21 : 18)
         let rocks: [(Float, Float, Float, Float, Float)] = [
-            (-0.54, -0.30, 0.44, 0.36, 0.30),
-            (0.18, -0.44, 0.62, 0.42, 0.36),
-            (0.66, 0.22, 0.38, 0.30, 0.30),
-            (-0.12, 0.38, 0.50, 0.38, 0.28),
-            (-0.74, 0.52, 0.30, 0.24, 0.22)
+            (-0.54, -0.34, 0.66, 0.48, 0.40),
+            (0.12, -0.40, 0.82, 0.56, 0.46),
+            (0.65, 0.18, 0.56, 0.42, 0.40),
+            (-0.08, 0.40, 0.70, 0.50, 0.38),
+            (-0.72, 0.50, 0.45, 0.34, 0.30),
+            (0.46, 0.64, 0.38, 0.31, 0.28)
         ]
-        for rock in rocks {
-            v += shiftedBox(halfX: rock.3, halfZ: rock.4, height: rock.2, y: 0.08, x: rock.0, z: rock.1, top: top, side: side)
-        }
-        return v
-    }
-    static func makeVoxelTree(x: Float, z: Float, trunkHeight: Float, crown: SIMD4<Float>, fruit: SIMD4<Float>? = nil) -> [Vertex] {
-        var v: [Vertex] = []
-        v += shiftedBox(halfX: 0.13, halfZ: 0.13, height: trunkHeight, y: 0.05, x: x, z: z, top: SIMD4<Float>(0.56, 0.34, 0.14, 1), side: SIMD4<Float>(0.32, 0.18, 0.08, 1))
-        v += shiftedBox(halfX: 0.42, halfZ: 0.42, height: 0.42, y: trunkHeight, x: x, z: z, top: mix(crown, SIMD4<Float>(0.82, 1.00, 0.70, 1), 0.18), side: crown)
-        v += shiftedBox(halfX: 0.30, halfZ: 0.30, height: 0.32, y: trunkHeight + 0.34, x: x, z: z, top: mix(crown, SIMD4<Float>(0.82, 1.00, 0.70, 1), 0.25), side: crown)
-        if let fruit {
-            let fruitOffsets: [(Float, Float, Float)] = [(-0.24, -0.12, 0.28), (0.18, -0.22, 0.36), (0.26, 0.16, 0.22), (-0.10, 0.26, 0.44)]
-            for fruitOffset in fruitOffsets {
-                v += shiftedBox(halfX: 0.055, halfZ: 0.055, height: 0.08, y: trunkHeight + fruitOffset.2, x: x + fruitOffset.0, z: z + fruitOffset.1, top: fruit, side: fruit)
+        for (index, rock) in rocks.enumerated() {
+            v += makeFacetedEllipsoid(
+                center: SIMD3<Float>(rock.0, 0.08 + rock.2 * 0.48, rock.1),
+                radii: SIMD3<Float>(rock.3, rock.2 * 0.52, rock.4),
+                bottomColor: dark,
+                topColor: light,
+                segments: 7,
+                rings: 3,
+                irregularity: 0.20,
+                seed: index + (gold ? 50 : 40)
+            )
+            if gold && index < 4 {
+                let seam = SIMD3<Float>(rock.0 - rock.3 * 0.12, 0.12 + rock.2 * 0.82, rock.1 + rock.4 * 0.25)
+                v += makeFacetedEllipsoid(
+                    center: seam,
+                    radii: SIMD3<Float>(rock.3 * 0.22, rock.2 * 0.10, rock.4 * 0.18),
+                    bottomColor: SIMD4<Float>(0.74, 0.53, 0.12, 1),
+                    topColor: SIMD4<Float>(1.00, 0.84, 0.35, 1),
+                    segments: 6,
+                    rings: 3,
+                    irregularity: 0.10,
+                    seed: index + 70
+                )
             }
         }
         return v
     }
-    static func makeVoxelAnimal(x: Float, z: Float, body: SIMD4<Float>, head: SIMD4<Float>) -> [Vertex] {
+
+    static func makeWheatPlant(x: Float, z: Float, height: Float, lean: Float) -> [Vertex] {
         var v: [Vertex] = []
-        v += shiftedBox(halfX: 0.34, halfZ: 0.18, height: 0.24, y: 0.20, x: x, z: z, top: mix(body, SIMD4<Float>(1, 1, 1, 1), 0.18), side: body)
-        v += shiftedBox(halfX: 0.16, halfZ: 0.15, height: 0.20, y: 0.25, x: x + 0.42, z: z, top: mix(head, SIMD4<Float>(1, 1, 1, 1), 0.12), side: head)
-        for (lx, lz) in [(-0.22, -0.12), (0.22, -0.12), (-0.22, 0.12), (0.22, 0.12)] as [(Float, Float)] {
-            v += shiftedBox(halfX: 0.045, halfZ: 0.045, height: 0.20, y: 0.02, x: x + lx, z: z + lz, top: SIMD4<Float>(0.18, 0.12, 0.08, 1), side: SIMD4<Float>(0.12, 0.08, 0.05, 1))
+        let straw = SIMD4<Float>(0.82, 0.57, 0.14, 1)
+        let grain = SIMD4<Float>(1.00, 0.82, 0.24, 1)
+        let base = SIMD3<Float>(x, 0.07, z)
+        let top = SIMD3<Float>(x + lean, height, z + lean * 0.35)
+        v += makeBeam(from: base, to: top, radius: 0.018, endRadius: 0.012, color: straw, segments: 5)
+        v += makeFacetedEllipsoid(center: top + SIMD3<Float>(0, 0.080, 0), radii: SIMD3<Float>(0.050, 0.130, 0.050), bottomColor: straw, topColor: grain, segments: 6, rings: 3, irregularity: 0.06, seed: Int((x + z) * 100))
+        let leafY = height * 0.48
+        let leafColor = SIMD4<Float>(0.52, 0.61, 0.14, 1)
+        appendTriangle(&v, SIMD3<Float>(x, leafY, z), SIMD3<Float>(x + 0.13, leafY + 0.16, z + 0.02), SIMD3<Float>(x + 0.015, leafY + 0.05, z), leafColor)
+        appendTriangle(&v, SIMD3<Float>(x, leafY + 0.08, z), SIMD3<Float>(x - 0.11, leafY + 0.22, z - 0.03), SIMD3<Float>(x - 0.012, leafY + 0.13, z), leafColor)
+        for offset in [-0.025, 0, 0.025] as [Float] {
+            v += makeBeam(from: top + SIMD3<Float>(0, 0.12, 0), to: top + SIMD3<Float>(offset, 0.22, offset * 0.5), radius: 0.0035, color: grain, segments: 4)
         }
-        v += shiftedBox(halfX: 0.10, halfZ: 0.035, height: 0.035, y: 0.46, x: x - 0.12, z: z - 0.18, top: head, side: head)
+        return v.map { vertex in
+            let normal = SIMD3<Float>(vertex.normal.x, vertex.normal.y, vertex.normal.z)
+            return Vertex(vertex.position.x, vertex.position.y, vertex.position.z, vertex.color, normal: normal, lit: false)
+        }
+    }
+
+    static func makeResourceTree(x: Float, z: Float, trunkHeight: Float, crown: SIMD4<Float>, seed: Int, fruit: SIMD4<Float>? = nil, crownScale: Float = 1) -> [Vertex] {
+        var v: [Vertex] = []
+        let bark = SIMD4<Float>(0.48, 0.28, 0.11, 1)
+        let barkLight = SIMD4<Float>(0.68, 0.42, 0.16, 1)
+        let base = SIMD3<Float>(x, 0.05, z)
+        let trunkTop = SIMD3<Float>(x + 0.04, trunkHeight, z - 0.03)
+        v += makeBeam(from: base, to: trunkTop, radius: 0.15 * crownScale, endRadius: 0.085 * crownScale, color: bark, endColor: barkLight, segments: 8)
+        let branchTips = [
+            SIMD3<Float>(x - 0.36, trunkHeight + 0.22, z + 0.10),
+            SIMD3<Float>(x + 0.31, trunkHeight + 0.30, z + 0.22),
+            SIMD3<Float>(x + 0.08, trunkHeight + 0.38, z - 0.35)
+        ]
+        for (index, tip) in branchTips.enumerated() {
+            let start = SIMD3<Float>(x, trunkHeight * (0.70 + Float(index) * 0.07), z)
+            v += makeBeam(from: start, to: tip, radius: 0.070 * crownScale, endRadius: 0.025 * crownScale, color: bark, endColor: barkLight, segments: 7)
+        }
+        let crownCenter = SIMD3<Float>(x, trunkHeight + 0.34 * crownScale, z)
+        let clusters: [(SIMD3<Float>, SIMD3<Float>)] = [
+            (SIMD3<Float>(-0.28, 0.02, 0.02), SIMD3<Float>(0.43, 0.36, 0.38)),
+            (SIMD3<Float>(0.26, 0.08, 0.12), SIMD3<Float>(0.42, 0.40, 0.36)),
+            (SIMD3<Float>(0.02, 0.23, -0.20), SIMD3<Float>(0.40, 0.38, 0.42)),
+            (SIMD3<Float>(0.02, 0.34, 0.20), SIMD3<Float>(0.34, 0.32, 0.34))
+        ]
+        for (index, cluster) in clusters.enumerated() {
+            let center = crownCenter + cluster.0 * crownScale
+            let radii = cluster.1 * crownScale
+            v += makeFacetedEllipsoid(center: center, radii: radii, bottomColor: crown, topColor: mix(crown, SIMD4<Float>(0.76, 0.84, 0.35, 1), 0.32), segments: 8, rings: 4, irregularity: 0.12, seed: seed * 7 + index)
+        }
+        if let fruit {
+            let offsets: [SIMD3<Float>] = [
+                SIMD3(-0.34, 0.20, 0.26), SIMD3(0.30, 0.26, 0.24), SIMD3(0.36, 0.42, -0.12),
+                SIMD3(-0.22, 0.50, -0.28), SIMD3(0.06, 0.62, 0.24), SIMD3(-0.40, 0.34, -0.08)
+            ]
+            for (index, offset) in offsets.enumerated() {
+                v += makeFacetedEllipsoid(center: SIMD3<Float>(x, trunkHeight, z) + offset * crownScale, radii: SIMD3<Float>(repeating: 0.055 * crownScale), bottomColor: mix(fruit, SIMD4<Float>(0.25, 0.02, 0.02, 1), 0.25), topColor: fruit, segments: 6, rings: 3, irregularity: 0.04, seed: seed + index)
+            }
+        }
         return v
+    }
+
+    static func makeSheep(scale: Float, wool: SIMD4<Float>) -> [Vertex] {
+        var v: [Vertex] = []
+        let dark = SIMD4<Float>(0.20, 0.13, 0.08, 1)
+        let face = SIMD4<Float>(0.40, 0.27, 0.15, 1)
+        v += makeFacetedEllipsoid(center: SIMD3<Float>(0, 0.50 * scale, 0), radii: SIMD3<Float>(0.48, 0.30, 0.27) * scale, bottomColor: mix(wool, dark, 0.22), topColor: mix(wool, SIMD4<Float>(1, 1, 1, 1), 0.18), segments: 10, rings: 5, irregularity: 0.10, seed: Int(scale * 100))
+        v += makeBeam(from: SIMD3<Float>(0.35, 0.47, 0) * scale, to: SIMD3<Float>(0.54, 0.67, 0) * scale, radius: 0.12 * scale, endRadius: 0.10 * scale, color: wool, endColor: face, segments: 7)
+        v += makeFacetedEllipsoid(center: SIMD3<Float>(0.62, 0.68, 0) * scale, radii: SIMD3<Float>(0.19, 0.16, 0.14) * scale, bottomColor: dark, topColor: face, segments: 8, rings: 4, irregularity: 0.05, seed: 91)
+        for (x, z) in [(-0.28, -0.17), (0.25, -0.17), (-0.28, 0.17), (0.25, 0.17)] as [(Float, Float)] {
+            v += makeBeam(from: SIMD3<Float>(x, 0.36, z) * scale, to: SIMD3<Float>(x + 0.015, 0.04, z) * scale, radius: 0.038 * scale, endRadius: 0.028 * scale, color: face, endColor: dark, segments: 6)
+        }
+        v += makeBeam(from: SIMD3<Float>(0.62, 0.74, -0.08) * scale, to: SIMD3<Float>(0.74, 0.78, -0.18) * scale, radius: 0.035 * scale, endRadius: 0.012 * scale, color: face, segments: 5)
+        v += makeBeam(from: SIMD3<Float>(0.62, 0.74, 0.08) * scale, to: SIMD3<Float>(0.74, 0.78, 0.18) * scale, radius: 0.035 * scale, endRadius: 0.012 * scale, color: face, segments: 5)
+        return v
+    }
+
+    static func makeGroundPatch(radius: Float, color: SIMD4<Float>, seed: Int) -> [Vertex] {
+        var v: [Vertex] = []
+        let center = SIMD3<Float>(0, 0.025, 0)
+        let segments = 14
+        for index in 0..<segments {
+            let a = Float(index) / Float(segments) * Float.pi * 2
+            let b = Float(index + 1) / Float(segments) * Float.pi * 2
+            let radiusA = radius * (0.90 + 0.08 * sin(Float(seed * 13 + index * 17)))
+            let radiusB = radius * (0.90 + 0.08 * sin(Float(seed * 13 + (index + 1) * 17)))
+            let edgeA = SIMD3<Float>(cos(a) * radiusA, 0.026, sin(a) * radiusA)
+            let edgeB = SIMD3<Float>(cos(b) * radiusB, 0.026, sin(b) * radiusB)
+            appendTriangle(&v, center, edgeB, edgeA, mix(color, SIMD4<Float>(0.62, 0.54, 0.35, 1), Float(index % 3) * 0.035))
+        }
+        return v
+    }
+
+    static func makeBeam(from start: SIMD3<Float>, to end: SIMD3<Float>, radius: Float, endRadius: Float? = nil, color: SIMD4<Float>, endColor: SIMD4<Float>? = nil, segments: Int) -> [Vertex] {
+        let axis = end - start
+        let length = simd_length(axis)
+        guard length > 0.0001 else { return [] }
+        let direction = axis / length
+        let helper = abs(direction.y) < 0.90 ? SIMD3<Float>(0, 1, 0) : SIMD3<Float>(1, 0, 0)
+        let u = simd_normalize(simd_cross(direction, helper))
+        let w = simd_normalize(simd_cross(direction, u))
+        let tipRadius = endRadius ?? radius
+        let tipColor = endColor ?? color
+        var v: [Vertex] = []
+        for index in 0..<segments {
+            let a = Float(index) / Float(segments) * Float.pi * 2
+            let b = Float(index + 1) / Float(segments) * Float.pi * 2
+            let startA = start + (u * cos(a) + w * sin(a)) * radius
+            let startB = start + (u * cos(b) + w * sin(b)) * radius
+            let endA = end + (u * cos(a) + w * sin(a)) * tipRadius
+            let endB = end + (u * cos(b) + w * sin(b)) * tipRadius
+            appendTriangle(&v, startA, startB, endA, color)
+            appendTriangle(&v, startB, endB, endA, mix(color, tipColor, 0.55))
+            appendTriangle(&v, start, startB, startA, color)
+            appendTriangle(&v, end, endA, endB, tipColor)
+        }
+        return v
+    }
+
+    static func makeFacetedEllipsoid(center: SIMD3<Float>, radii: SIMD3<Float>, bottomColor: SIMD4<Float>, topColor: SIMD4<Float>, segments: Int, rings: Int, irregularity: Float, seed: Int) -> [Vertex] {
+        var ringPoints: [[SIMD3<Float>]] = []
+        for ring in 1..<rings {
+            let latitude = -Float.pi * 0.5 + Float.pi * Float(ring) / Float(rings)
+            let radial = cos(latitude)
+            let y = sin(latitude)
+            var points: [SIMD3<Float>] = []
+            for segment in 0..<segments {
+                let angle = Float(segment) / Float(segments) * Float.pi * 2
+                let noise = 1 + irregularity * sin(Float(seed * 29 + ring * 17 + segment * 11))
+                points.append(center + SIMD3<Float>(cos(angle) * radii.x * radial * noise, radii.y * y * (1 + irregularity * 0.35 * cos(Float(seed + segment * 5))), sin(angle) * radii.z * radial * noise))
+            }
+            ringPoints.append(points)
+        }
+        guard let first = ringPoints.first, let last = ringPoints.last else { return [] }
+        var v: [Vertex] = []
+        let bottom = center - SIMD3<Float>(0, radii.y, 0)
+        let top = center + SIMD3<Float>(0, radii.y, 0)
+        for segment in 0..<segments {
+            let next = (segment + 1) % segments
+            appendTriangle(&v, bottom, first[segment], first[next], bottomColor)
+            appendTriangle(&v, last[segment], top, last[next], topColor)
+        }
+        if ringPoints.count > 1 {
+            for ring in 0..<(ringPoints.count - 1) {
+                let t = Float(ring + 1) / Float(ringPoints.count)
+                let color = mix(bottomColor, topColor, t)
+                for segment in 0..<segments {
+                    let next = (segment + 1) % segments
+                    appendTriangle(&v, ringPoints[ring][segment], ringPoints[ring + 1][segment], ringPoints[ring][next], color)
+                    appendTriangle(&v, ringPoints[ring][next], ringPoints[ring + 1][segment], ringPoints[ring + 1][next], mix(color, topColor, 0.12))
+                }
+            }
+        }
+        return v
+    }
+
+    static func rotateY(_ vertices: [Vertex], angle: Float, offset: SIMD3<Float>) -> [Vertex] {
+        let cosine = cos(angle)
+        let sine = sin(angle)
+        return vertices.map { vertex in
+            let position = SIMD3<Float>(vertex.position.x, vertex.position.y, vertex.position.z)
+            let normal = SIMD3<Float>(vertex.normal.x, vertex.normal.y, vertex.normal.z)
+            let rotatedPosition = SIMD3<Float>(cosine * position.x - sine * position.z, position.y, sine * position.x + cosine * position.z) + offset
+            let rotatedNormal = SIMD3<Float>(cosine * normal.x - sine * normal.z, normal.y, sine * normal.x + cosine * normal.z)
+            return Vertex(rotatedPosition.x, rotatedPosition.y, rotatedPosition.z, vertex.color, normal: rotatedNormal, lit: vertex.normal.w > 0.5)
+        }
+    }
+
+    static func appendTriangle(_ vertices: inout [Vertex], _ a: SIMD3<Float>, _ b: SIMD3<Float>, _ c: SIMD3<Float>, _ color: SIMD4<Float>) {
+        let cross = simd_cross(b - a, c - a)
+        let length = simd_length(cross)
+        guard length > 0.000001 else { return }
+        let normal = cross / length
+        vertices += [
+            Vertex(a.x, a.y, a.z, color, normal: normal, lit: true),
+            Vertex(b.x, b.y, b.z, color, normal: normal, lit: true),
+            Vertex(c.x, c.y, c.z, color, normal: normal, lit: true)
+        ]
     }
     static func unitTopColor(_ kind: Int) -> SIMD4<Float> {
         [SIMD4<Float>(0.42, 0.72, 0.95, 1), SIMD4<Float>(0.50, 0.84, 0.48, 1), SIMD4<Float>(0.95, 0.48, 0.32, 1), SIMD4<Float>(0.76, 0.56, 0.96, 1)][kind]
@@ -272,7 +546,13 @@ extension Renderer {
         return NSColor(red: CGFloat(c.x), green: CGFloat(c.y), blue: CGFloat(c.z), alpha: 1)
     }
     static func buildingColor(_ kind: Int) -> SIMD4<Float> {
-        [SIMD4<Float>(0.38, 0.58, 0.95, 1), SIMD4<Float>(0.85, 0.45, 0.25, 1), SIMD4<Float>(0.72, 0.70, 0.86, 1)][kind]
+        let colors = [
+            SIMD4<Float>(0.78, 0.68, 0.52, 1), SIMD4<Float>(0.85, 0.45, 0.25, 1), SIMD4<Float>(0.72, 0.70, 0.86, 1),
+            SIMD4<Float>(0.76, 0.64, 0.25, 1), SIMD4<Float>(0.62, 0.48, 0.28, 1), SIMD4<Float>(0.58, 0.38, 0.18, 1),
+            SIMD4<Float>(0.72, 0.70, 0.64, 1), SIMD4<Float>(0.42, 0.40, 0.38, 1), SIMD4<Float>(0.70, 0.52, 0.30, 1),
+            SIMD4<Float>(0.48, 0.58, 0.62, 1), SIMD4<Float>(0.42, 0.56, 0.78, 1)
+        ]
+        return colors[max(0, min(colors.count - 1, kind))]
     }
     static func buildingNSColor(_ kind: Int) -> NSColor {
         let c = buildingColor(kind)
@@ -313,7 +593,7 @@ extension Renderer {
         max(0, min(resourceStyleCount - 1, style))
     }
     static func resourceVisualHeight(_ style: Int) -> Float {
-        [0.50, 2.35, 0.82, 0.88, 0.78, 1.55][clampedResourceStyle(style)]
+        [0.86, 2.30, 0.98, 1.04, 0.92, 1.78, 0.28][clampedResourceStyle(style)]
     }
     static func unitTint(kind: Int, selected: Bool) -> SIMD4<Float> {
         selected ? mix(unitTopColor(kind), SIMD4<Float>(1.0, 0.86, 0.20, 1), 0.35) : unitTopColor(kind)
@@ -337,7 +617,8 @@ extension Renderer {
         NSColor(red: CGFloat(color.x), green: CGFloat(color.y), blue: CGFloat(color.z), alpha: CGFloat(color.w))
     }
     func factionProfile(for faction: Int) -> FactionProfile {
-        isHostileToPlayer(faction) ? enemyFactionProfile : playerFactionProfile
+        let index = faction % Renderer.factionProfiles.count
+        return Renderer.factionProfiles[max(0, index)]
     }
     func factionBannerColor(for faction: Int, health: Float = 1) -> SIMD4<Float> {
         let profile = factionProfile(for: faction)
@@ -371,6 +652,12 @@ extension Renderer {
         }
         return color
     }
+
+    func pendingGarrisonTint(for building: Building) -> SIMD4<Float> {
+        let pulse = sin(Float(frameIndex) * 0.12) * 0.5 + 0.5
+        let glow = SIMD4<Float>(0.25 + pulse * 0.35, 0.55 + pulse * 0.30, 1.0, 1)
+        return Renderer.mix(buildingTint(for: building), glow, 0.45)
+    }
     static func mix(_ a: SIMD4<Float>, _ b: SIMD4<Float>, _ t: Float) -> SIMD4<Float> {
         a * (1 - t) + b * t
     }
@@ -390,23 +677,24 @@ extension Renderer {
     }
     static func makeBox(halfX hx: Float, halfZ hz: Float, height y: Float, top: SIMD4<Float>, side: SIMD4<Float>) -> [Vertex] {
         var v: [Vertex] = []
-        func face(_ a: SIMD3<Float>, _ b: SIMD3<Float>, _ c: SIMD3<Float>, _ d: SIMD3<Float>, _ color: SIMD4<Float>) {
+        func face(_ a: SIMD3<Float>, _ b: SIMD3<Float>, _ c: SIMD3<Float>, _ d: SIMD3<Float>, _ color: SIMD4<Float>, _ normal: SIMD3<Float>) {
             v += [
-                Vertex(a.x, a.y, a.z, color), Vertex(b.x, b.y, b.z, color), Vertex(c.x, c.y, c.z, color),
-                Vertex(b.x, b.y, b.z, color), Vertex(d.x, d.y, d.z, color), Vertex(c.x, c.y, c.z, color)
+                Vertex(a.x, a.y, a.z, color, normal: normal, lit: true), Vertex(b.x, b.y, b.z, color, normal: normal, lit: true), Vertex(c.x, c.y, c.z, color, normal: normal, lit: true),
+                Vertex(b.x, b.y, b.z, color, normal: normal, lit: true), Vertex(d.x, d.y, d.z, color, normal: normal, lit: true), Vertex(c.x, c.y, c.z, color, normal: normal, lit: true)
             ]
         }
-        face(SIMD3(-hx, 0, hz), SIMD3(hx, 0, hz), SIMD3(-hx, y, hz), SIMD3(hx, y, hz), side)
-        face(SIMD3(hx, 0, -hz), SIMD3(-hx, 0, -hz), SIMD3(hx, y, -hz), SIMD3(-hx, y, -hz), side)
-        face(SIMD3(-hx, 0, -hz), SIMD3(-hx, 0, hz), SIMD3(-hx, y, -hz), SIMD3(-hx, y, hz), side)
-        face(SIMD3(hx, 0, hz), SIMD3(hx, 0, -hz), SIMD3(hx, y, hz), SIMD3(hx, y, -hz), side)
-        face(SIMD3(-hx, y, hz), SIMD3(hx, y, hz), SIMD3(-hx, y, -hz), SIMD3(hx, y, -hz), top)
-        face(SIMD3(-hx, 0, -hz), SIMD3(hx, 0, -hz), SIMD3(-hx, 0, hz), SIMD3(hx, 0, hz), side)
+        face(SIMD3(-hx, 0, hz), SIMD3(hx, 0, hz), SIMD3(-hx, y, hz), SIMD3(hx, y, hz), side, SIMD3(0, 0, 1))
+        face(SIMD3(hx, 0, -hz), SIMD3(-hx, 0, -hz), SIMD3(hx, y, -hz), SIMD3(-hx, y, -hz), side, SIMD3(0, 0, -1))
+        face(SIMD3(-hx, 0, -hz), SIMD3(-hx, 0, hz), SIMD3(-hx, y, -hz), SIMD3(-hx, y, hz), side, SIMD3(-1, 0, 0))
+        face(SIMD3(hx, 0, hz), SIMD3(hx, 0, -hz), SIMD3(hx, y, hz), SIMD3(hx, y, -hz), side, SIMD3(1, 0, 0))
+        face(SIMD3(-hx, y, hz), SIMD3(hx, y, hz), SIMD3(-hx, y, -hz), SIMD3(hx, y, -hz), top, SIMD3(0, 1, 0))
+        face(SIMD3(-hx, 0, -hz), SIMD3(hx, 0, -hz), SIMD3(-hx, 0, hz), SIMD3(hx, 0, hz), side, SIMD3(0, -1, 0))
         return v
     }
     static func translate(_ vertices: [Vertex], by offset: SIMD3<Float>) -> [Vertex] {
         vertices.map {
-            Vertex($0.position.x + offset.x, $0.position.y + offset.y, $0.position.z + offset.z, $0.color)
+            let normal = SIMD3<Float>($0.normal.x, $0.normal.y, $0.normal.z)
+            return Vertex($0.position.x + offset.x, $0.position.y + offset.y, $0.position.z + offset.z, $0.color, normal: normal, lit: $0.normal.w > 0.5)
         }
     }
     static func makeRoof(halfX: Float, halfZ: Float, baseY: Float, peakY: Float, color: SIMD4<Float>) -> [Vertex] {
@@ -439,49 +727,119 @@ extension Renderer {
         var heights = Array(repeating: 0, count: cellCount)
         var water = Array(repeating: false, count: cellCount)
         var obstacles = Array(repeating: 0, count: cellCount)
-        func paintDisk(x centerX: Int, z centerZ: Int, radius: Int, _ apply: (Int, Int, Int) -> Void) {
-            let minX = max(0, centerX - radius)
-            let maxX = min(gridSize - 1, centerX + radius)
-            let minZ = max(0, centerZ - radius)
-            let maxZ = min(gridSize - 1, centerZ + radius)
-            let r2 = radius * radius
-            for z in minZ...maxZ {
-                for x in minX...maxX {
-                    let dx = x - centerX
-                    let dz = z - centerZ
-                    let d2 = dx * dx + dz * dz
-                    if d2 <= r2 { apply(index(x: x, z: z), d2, r2) }
-                }
-            }
+        paintNaturalRiver(heights: &heights, water: &water, obstacles: &obstacles)
+        paintNaturalLake(x: 42, z: 130, radius: 14, seed: 31, heights: &heights, water: &water, obstacles: &obstacles)
+        paintNaturalLake(x: 150, z: 60, radius: 13, seed: 47, heights: &heights, water: &water, obstacles: &obstacles)
+        for mountain in [(30, 130, 13, 3), (50, 170, 15, 4), (160, 50, 15, 4), (140, 170, 13, 3), (100, 110, 15, 5)] {
+            paintNaturalMountain(x: mountain.0, z: mountain.1, radius: mountain.2, peak: mountain.3,
+                                 heights: &heights, water: water)
         }
-        func addWater(x: Int, z: Int, radius: Int) {
-            paintDisk(x: x, z: z, radius: radius) { cell, _, _ in
-                water[cell] = true
-                heights[cell] = terrainMinHeight
-                obstacles[cell] = 0
-            }
-        }
-        func addMountain(x: Int, z: Int, radius: Int, peak: Int) {
-            paintDisk(x: x, z: z, radius: radius) { cell, d2, r2 in
-                let t = 1 - Float(d2) / Float(max(1, r2))
-                let level = max(1, min(terrainMaxHeight, Int(ceil(Float(peak) * t))))
-                heights[cell] = max(heights[cell], level)
-            }
-        }
-        for x in stride(from: 8, through: 144, by: 3) {
-            let z = 38 + Int(sin(Float(x) * 0.13) * 7)
-            addWater(x: x, z: z, radius: x % 12 == 0 ? 3 : 2)
-        }
-        addWater(x: 146, z: 40, radius: 13)
-        addWater(x: 133, z: 36, radius: 7)
-        for mountain in [(26, 158, 13, 4), (52, 166, 17, 5), (156, 160, 16, 5), (170, 132, 14, 4), (166, 108, 11, 3)] {
-            addMountain(x: mountain.0, z: mountain.1, radius: mountain.2, peak: mountain.3)
-        }
-        for rock in [(34, 146), (45, 153), (63, 170), (150, 142), (174, 116), (164, 96), (22, 168)] {
+        for rock in [(50, 90), (70, 50), (130, 140), (160, 120), (120, 70), (80, 160), (170, 80)] {
             let cell = index(x: rock.0, z: rock.1)
             if !water[cell] { obstacles[cell] = 1 }
         }
+        carveRiverFord(x: 73, heights: &heights, water: &water, obstacles: &obstacles)
+        carveRiverFord(x: 136, heights: &heights, water: &water, obstacles: &obstacles)
+        for camp in [(10, 10, 9), (182, 182, 7), (10, 182, 7), (182, 10, 7)] {
+            flattenTerrain(x: camp.0, z: camp.1, radius: camp.2,
+                           heights: &heights, water: &water, obstacles: &obstacles)
+        }
         return (heights, water, obstacles)
+    }
+    static func terrainNoise(x: Int, z: Int, seed: Int) -> Float {
+        var value = UInt32(truncatingIfNeeded: x &* 73_856_093 ^ z &* 19_349_663 ^ seed &* 83_492_791)
+        value ^= value >> 13
+        value &*= 1_274_126_177
+        value ^= value >> 16
+        return Float(value & 65_535) / 65_535
+    }
+    static func smoothTerrainNoise(x: Int, z: Int, scale: Int, seed: Int) -> Float {
+        let gridX = x / scale
+        let gridZ = z / scale
+        let fractionX = Float(x % scale) / Float(scale)
+        let fractionZ = Float(z % scale) / Float(scale)
+        let blendX = fractionX * fractionX * (3 - 2 * fractionX)
+        let blendZ = fractionZ * fractionZ * (3 - 2 * fractionZ)
+        let bottom = terrainNoise(x: gridX, z: gridZ, seed: seed) * (1 - blendX)
+            + terrainNoise(x: gridX + 1, z: gridZ, seed: seed) * blendX
+        let top = terrainNoise(x: gridX, z: gridZ + 1, seed: seed) * (1 - blendX)
+            + terrainNoise(x: gridX + 1, z: gridZ + 1, seed: seed) * blendX
+        return bottom * (1 - blendZ) + top * blendZ
+    }
+    static func riverCenterZ(_ x: Int) -> Int {
+        96 + Int(sin(Float(x) * 0.055) * 12 + sin(Float(x) * 0.17) * 3)
+    }
+    static func paintNaturalRiver(heights: inout [Int], water: inout [Bool], obstacles: inout [Int]) {
+        for x in 0..<gridSize {
+            let center = riverCenterZ(x)
+            let width = 2.7 + terrainNoise(x: x / 5, z: 3, seed: 11) * 2.4
+            for z in max(0, center - 7)...min(gridSize - 1, center + 7) {
+                let raggedEdge = (terrainNoise(x: x, z: z, seed: 17) - 0.5) * 1.8
+                guard Float(abs(z - center)) <= width + raggedEdge else { continue }
+                setWater(index(x: x, z: z), heights: &heights, water: &water, obstacles: &obstacles)
+            }
+        }
+    }
+    static func paintNaturalLake(x centerX: Int, z centerZ: Int, radius: Int, seed: Int,
+                                 heights: inout [Int], water: inout [Bool], obstacles: inout [Int]) {
+        for z in max(0, centerZ - radius - 2)...min(gridSize - 1, centerZ + radius + 2) {
+            for x in max(0, centerX - radius - 2)...min(gridSize - 1, centerX + radius + 2) {
+                let dx = Float(x - centerX)
+                let dz = Float(z - centerZ)
+                let stretch = 0.88 + terrainNoise(x: x / 3, z: z / 3, seed: seed) * 0.25
+                let distance = sqrt(dx * dx * 0.82 + dz * dz * 1.12)
+                guard distance <= Float(radius) * stretch else { continue }
+                setWater(index(x: x, z: z), heights: &heights, water: &water, obstacles: &obstacles)
+            }
+        }
+    }
+    static func setWater(_ cell: Int, heights: inout [Int], water: inout [Bool], obstacles: inout [Int]) {
+        water[cell] = true
+        heights[cell] = terrainMinHeight
+        obstacles[cell] = 0
+    }
+    static func paintNaturalMountain(x centerX: Int, z centerZ: Int, radius: Int, peak: Int,
+                                     heights: inout [Int], water: [Bool]) {
+        for z in max(0, centerZ - radius)...min(gridSize - 1, centerZ + radius) {
+            for x in max(0, centerX - radius)...min(gridSize - 1, centerX + radius) {
+                let cell = index(x: x, z: z)
+                guard !water[cell] else { continue }
+                let dx = Float(x - centerX)
+                let dz = Float(z - centerZ)
+                let distance = sqrt(dx * dx + dz * dz) / Float(radius)
+                let roughness = (terrainNoise(x: x, z: z, seed: centerX + centerZ) - 0.5) * 0.32
+                let strength = 1 - distance + roughness
+                guard strength > 0.10 else { continue }
+                let level = min(terrainMaxHeight, max(1, Int(ceil(Float(peak) * strength))))
+                heights[cell] = max(heights[cell], level)
+            }
+        }
+    }
+    static func carveRiverFord(x centerX: Int, heights: inout [Int], water: inout [Bool], obstacles: inout [Int]) {
+        for x in max(0, centerX - 3)...min(gridSize - 1, centerX + 3) {
+            let centerZ = riverCenterZ(x)
+            for z in max(0, centerZ - 7)...min(gridSize - 1, centerZ + 7) {
+                let cell = index(x: x, z: z)
+                water[cell] = false
+                heights[cell] = 0
+                obstacles[cell] = 0
+            }
+        }
+    }
+    static func flattenTerrain(x centerX: Int, z centerZ: Int, radius: Int,
+                               heights: inout [Int], water: inout [Bool], obstacles: inout [Int]) {
+        let radiusSquared = radius * radius
+        for z in max(0, centerZ - radius)...min(gridSize - 1, centerZ + radius) {
+            for x in max(0, centerX - radius)...min(gridSize - 1, centerX + radius) {
+                let dx = x - centerX
+                let dz = z - centerZ
+                guard dx * dx + dz * dz <= radiusSquared else { continue }
+                let cell = index(x: x, z: z)
+                heights[cell] = 0
+                water[cell] = false
+                obstacles[cell] = 0
+            }
+        }
     }
     static func makeTerrainBlockedCells(heights: [Int], water: [Bool], obstacles: [Int]) -> [Int] {
         var cells: [Int] = []
@@ -492,15 +850,46 @@ extension Renderer {
     }
     static func makeBuildings() -> [Building] {
         [
-            Building(position: cellCenter(index(x: 78, z: 88)), kind: 0, selected: false),
-            Building(position: cellCenter(index(x: 90, z: 88)), kind: 1, selected: false),
-            Building(position: cellCenter(index(x: 102, z: 88)), kind: 2, selected: false)
+            Building(position: cellCenter(index(x: 10, z: 10)), kind: 0, selected: false),
+            Building(position: cellCenter(index(x: 20, z: 12)), kind: 1, selected: false),
+            Building(position: cellCenter(index(x: 12, z: 20)), kind: 2, selected: false)
         ]
     }
     static func makeBuildingCells(_ buildings: [Building]) -> [Int] {
         var cells: [Int] = []
         for building in buildings where building.health > 0 {
-            cells += footprintCells(center: cellFor(building.position), footprint: buildingFootprint)
+            cells += buildingFootprintCells(
+                kind: building.kind,
+                center: cellFor(building.position),
+                yaw: building.rotationY
+            )
+        }
+        return cells
+    }
+    static func buildingFootprintCells(kind: Int, center: Int, yaw: Float) -> [Int] {
+        guard kind == palisadeKind || kind == wallKind else {
+            let cells = footprintCells(center: center, footprint: buildingFootprint)
+            return cells.count == buildingFootprint * buildingFootprint ? cells : []
+        }
+        let centerX = cellX(center)
+        let centerZ = cellZ(center)
+        let cosine = cos(yaw)
+        let sine = sin(yaw)
+        let offsetX = sine * 0.5
+        let offsetZ = -cosine * 0.5
+        var cells: [Int] = []
+        for dz in -4...4 {
+            for dx in -4...4 {
+                let relativeX = Float(dx) - offsetX
+                let relativeZ = Float(dz) - offsetZ
+                let along = cosine * relativeX + sine * relativeZ
+                let across = -sine * relativeX + cosine * relativeZ
+                guard abs(along) <= 2.5, abs(across) < 1 else { continue }
+                let x = centerX + dx
+                let z = centerZ + dz
+                guard x >= 0, x < gridSize, z >= 0, z < gridSize else { return [] }
+                cells.append(index(x: x, z: z))
+            }
         }
         return cells
     }
@@ -517,17 +906,22 @@ extension Renderer {
     }
     static func makeResourceNodes() -> [ResourceNode] {
         [
-            ResourceNode(position: cellCenter(index(x: 58, z: 112)), amount: resourceAmount, kind: food, style: resourceField),
-            ResourceNode(position: cellCenter(index(x: 66, z: 104)), amount: resourceAmount, kind: food, style: resourceLivestock),
-            ResourceNode(position: cellCenter(index(x: 72, z: 130)), amount: resourceAmount, kind: food, style: resourceOrchard),
-            ResourceNode(position: cellCenter(index(x: 118, z: 138)), amount: resourceAmount, kind: wood, style: resourceForest),
-            ResourceNode(position: cellCenter(index(x: 152, z: 82)), amount: resourceAmount, kind: stone, style: resourceStonePile),
-            ResourceNode(position: cellCenter(index(x: 42, z: 58)), amount: resourceAmount, kind: gold, style: resourceGoldPile)
+            ResourceNode(position: cellCenter(index(x: 25, z: 20)), amount: resourceAmount, kind: food, style: resourceField),
+            ResourceNode(position: cellCenter(index(x: 168, z: 172)), amount: resourceAmount, kind: food, style: resourceLivestock),
+            ResourceNode(position: cellCenter(index(x: 96, z: 96)), amount: resourceAmount, kind: food, style: resourceOrchard),
+            ResourceNode(position: cellCenter(index(x: 20, z: 40)), amount: resourceAmount, kind: wood, style: resourceForest),
+            ResourceNode(position: cellCenter(index(x: 175, z: 160)), amount: resourceAmount, kind: stone, style: resourceStonePile),
+            ResourceNode(position: cellCenter(index(x: 40, z: 20)), amount: resourceAmount, kind: gold, style: resourceGoldPile),
+            ResourceNode(position: cellCenter(index(x: 42, z: 130)), amount: resourceAmount, kind: food, style: resourceFishShoal),
+            ResourceNode(position: cellCenter(index(x: 150, z: 60)), amount: resourceAmount, kind: food, style: resourceFishShoal),
+            ResourceNode(position: cellCenter(index(x: 52, z: riverCenterZ(52))), amount: resourceAmount, kind: food, style: resourceFishShoal),
+            ResourceNode(position: cellCenter(index(x: 112, z: riverCenterZ(112))), amount: resourceAmount, kind: food, style: resourceFishShoal),
+            ResourceNode(position: cellCenter(index(x: 164, z: riverCenterZ(164))), amount: resourceAmount, kind: food, style: resourceFishShoal)
         ]
     }
     static func makeResourceCells(_ resources: [ResourceNode]) -> [Int] {
         var cells: [Int] = []
-        for resource in resources {
+        for resource in resources where resource.style != resourceFishShoal {
             let center = cellFor(resource.position)
             let startX = cellX(center) - resourceFootprint / 2
             let startZ = cellZ(center) - resourceFootprint / 2
@@ -542,12 +936,12 @@ extension Renderer {
     static func makeUnits(blocked: Set<Int>) -> [Unit] {
         var units: [Unit] = []
         var occupied: Set<Int> = []
-        let start = gridSize / 2 - 16
+        let start = 2
         for z in start..<(start + 32) {
             for x in start..<(start + 32) {
                 let cell = index(x: x, z: z)
                 if !blocked.contains(cell) {
-                    units.append(Unit(position: cellCenter(cell), path: [], kind: units.count % unitTypeCount, selected: false))
+                    units.append(Unit(position: cellCenter(cell), path: [], kind: 0, selected: false))
                     occupied.insert(cell)
                     if units.count == unitCount { break }
                 }
@@ -555,17 +949,19 @@ extension Renderer {
             if units.count == unitCount { break }
         }
         var enemies = 0
-        for camp in [(130, 130), (148, 112), (126, 58)] {
-            for dz in -3...3 {
-                for dx in -3...3 where abs(dx) + abs(dz) <= 4 {
+        let enemyCamps: [(Int, Int)] = [(182, 182), (10, 182), (182, 10)]
+        for (factionIndex, camp) in enemyCamps.enumerated() {
+            let faction = Renderer.firstEnemyFaction + factionIndex
+            for dz in -2...2 {
+                for dx in -2...2 where abs(dx) + abs(dz) <= 3 {
                     let cell = index(x: camp.0 + dx, z: camp.1 + dz)
                     if blocked.contains(cell) || occupied.contains(cell) { continue }
                     var unit = Unit(position: cellCenter(cell), kind: 0, enemy: true)
-                    unit.faction = Renderer.firstEnemyFaction
+                    unit.faction = faction
                     units.append(unit)
                     occupied.insert(cell)
                     enemies += 1
-                    if enemies == enemyCount { return units }
+                    if enemies % 5 == 0 { break }
                 }
             }
         }

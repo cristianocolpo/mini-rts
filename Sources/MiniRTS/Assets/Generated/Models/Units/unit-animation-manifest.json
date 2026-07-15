@@ -1,0 +1,933 @@
+{
+  "format": "MRTSUNT1",
+  "version": 1,
+  "endianness": "little",
+  "framesPerClip": 6,
+  "coordinateSystem": "Y-up, forward +Z, right +X",
+  "vertexLayout": [
+    "position: Float32x4 (x, y, z, 1)",
+    "normalAndTeamMask: Float32x4 (nx, ny, nz, teamMask)",
+    "uv: Float32x4 (u, v, 0, 0)"
+  ],
+  "atlas": "../../Textures/diadochi-unit-material-atlas-v2.png",
+  "normalAtlas": "../../Textures/diadochi-unit-normal-atlas-v2.png",
+  "ormAtlas": "../../Textures/diadochi-unit-orm-atlas-v2.png",
+  "atlasGrid": {
+    "columns": 4,
+    "rows": 4,
+    "cells": {
+      "linen": 0,
+      "red_cloth": 1,
+      "blue_team_cloth": 2,
+      "skin": 3,
+      "bronze": 4,
+      "leather": 5,
+      "dark_leather": 6,
+      "wood": 7,
+      "iron": 8,
+      "rope": 9,
+      "horse_black": 10,
+      "horse_white": 11,
+      "hair": 12,
+      "gold_trim": 13,
+      "dirt": 14,
+      "greenery": 15
+    },
+    "teamMaskMaterials": [
+      "blue_team_cloth"
+    ]
+  },
+  "lodPolicy": {
+    "selectionMetric": "projected unit height in pixels",
+    "lod0MinimumPixels": 110,
+    "lod1MinimumPixels": 45,
+    "hysteresisFraction": 0.12,
+    "note": "Suggested defaults; keep LOD0 for previews and selected hero-scale units."
+  },
+  "units": {
+    "worker": {
+      "sourceBlend": "diadochi-units-v2.blend",
+      "staticOBJ": "worker.obj",
+      "runtimeMesh": "worker.unitmesh",
+      "vertexCount": 2964,
+      "triangleCount": 988,
+      "frameCount": 60,
+      "clipCount": 10,
+      "unitmeshBytes": 8536784,
+      "bounds": {
+        "minimum": [
+          -0.43979,
+          -1.42,
+          -0.40902
+        ],
+        "maximum": [
+          0.57357,
+          2.0184,
+          0.88797
+        ]
+      },
+      "clips": [
+        {
+          "name": "idle",
+          "firstFrame": 0,
+          "frameCount": 6,
+          "fps": 6.0,
+          "loop": true,
+          "description": "Subtle breathing and weight shift."
+        },
+        {
+          "name": "move",
+          "firstFrame": 6,
+          "frameCount": 6,
+          "fps": 10.0,
+          "loop": true,
+          "description": "In-place movement cycle."
+        },
+        {
+          "name": "attack",
+          "firstFrame": 12,
+          "frameCount": 6,
+          "fps": 12.0,
+          "loop": false,
+          "description": "Primary weapon attack."
+        },
+        {
+          "name": "defend",
+          "firstFrame": 18,
+          "frameCount": 6,
+          "fps": 8.0,
+          "loop": true,
+          "description": "Guard and braced defensive posture."
+        },
+        {
+          "name": "build",
+          "firstFrame": 24,
+          "frameCount": 6,
+          "fps": 12.0,
+          "loop": true,
+          "description": "Kneeling chisel strikes against the ground."
+        },
+        {
+          "name": "berries",
+          "firstFrame": 30,
+          "frameCount": 6,
+          "fps": 9.0,
+          "loop": true,
+          "description": "Alternating low reaches into the berry basket."
+        },
+        {
+          "name": "mine",
+          "firstFrame": 36,
+          "frameCount": 6,
+          "fps": 12.0,
+          "loop": true,
+          "description": "Full overhead pickaxe swing."
+        },
+        {
+          "name": "farm",
+          "firstFrame": 42,
+          "frameCount": 6,
+          "fps": 10.0,
+          "loop": true,
+          "description": "Low hoeing pull through the soil."
+        },
+        {
+          "name": "livestock",
+          "firstFrame": 48,
+          "frameCount": 6,
+          "fps": 8.0,
+          "loop": true,
+          "description": "Upright crook guidance and calming hand gesture."
+        },
+        {
+          "name": "woodcut",
+          "firstFrame": 54,
+          "frameCount": 6,
+          "fps": 12.0,
+          "loop": true,
+          "description": "Two-handed diagonal axe chop."
+        }
+      ],
+      "teamMaskMaterials": [
+        "blue_team_cloth"
+      ],
+      "lods": [
+        {
+          "sourceBlend": "diadochi-units-v2.blend",
+          "staticOBJ": null,
+          "runtimeMesh": "worker-lod1.unitmesh",
+          "vertexCount": 1626,
+          "triangleCount": 542,
+          "frameCount": 60,
+          "clipCount": 10,
+          "unitmeshBytes": 4683344,
+          "bounds": {
+            "minimum": [
+              -0.4408,
+              -1.42,
+              -0.40902
+            ],
+            "maximum": [
+              0.57357,
+              2.00802,
+              0.88291
+            ]
+          },
+          "clips": [
+            {
+              "name": "idle",
+              "firstFrame": 0,
+              "frameCount": 6,
+              "fps": 6.0,
+              "loop": true,
+              "description": "Subtle breathing and weight shift."
+            },
+            {
+              "name": "move",
+              "firstFrame": 6,
+              "frameCount": 6,
+              "fps": 10.0,
+              "loop": true,
+              "description": "In-place movement cycle."
+            },
+            {
+              "name": "attack",
+              "firstFrame": 12,
+              "frameCount": 6,
+              "fps": 12.0,
+              "loop": false,
+              "description": "Primary weapon attack."
+            },
+            {
+              "name": "defend",
+              "firstFrame": 18,
+              "frameCount": 6,
+              "fps": 8.0,
+              "loop": true,
+              "description": "Guard and braced defensive posture."
+            },
+            {
+              "name": "build",
+              "firstFrame": 24,
+              "frameCount": 6,
+              "fps": 12.0,
+              "loop": true,
+              "description": "Kneeling chisel strikes against the ground."
+            },
+            {
+              "name": "berries",
+              "firstFrame": 30,
+              "frameCount": 6,
+              "fps": 9.0,
+              "loop": true,
+              "description": "Alternating low reaches into the berry basket."
+            },
+            {
+              "name": "mine",
+              "firstFrame": 36,
+              "frameCount": 6,
+              "fps": 12.0,
+              "loop": true,
+              "description": "Full overhead pickaxe swing."
+            },
+            {
+              "name": "farm",
+              "firstFrame": 42,
+              "frameCount": 6,
+              "fps": 10.0,
+              "loop": true,
+              "description": "Low hoeing pull through the soil."
+            },
+            {
+              "name": "livestock",
+              "firstFrame": 48,
+              "frameCount": 6,
+              "fps": 8.0,
+              "loop": true,
+              "description": "Upright crook guidance and calming hand gesture."
+            },
+            {
+              "name": "woodcut",
+              "firstFrame": 54,
+              "frameCount": 6,
+              "fps": 12.0,
+              "loop": true,
+              "description": "Two-handed diagonal axe chop."
+            }
+          ],
+          "teamMaskMaterials": [
+            "blue_team_cloth"
+          ],
+          "level": "lod1",
+          "targetRatio": 0.55,
+          "purpose": "medium-distance animated mesh"
+        },
+        {
+          "sourceBlend": "diadochi-units-v2.blend",
+          "staticOBJ": null,
+          "runtimeMesh": "worker-lod2.unitmesh",
+          "vertexCount": 828,
+          "triangleCount": 276,
+          "frameCount": 60,
+          "clipCount": 10,
+          "unitmeshBytes": 2385104,
+          "bounds": {
+            "minimum": [
+              -0.44879,
+              -1.42,
+              -0.4176
+            ],
+            "maximum": [
+              0.57109,
+              1.98575,
+              0.85607
+            ]
+          },
+          "clips": [
+            {
+              "name": "idle",
+              "firstFrame": 0,
+              "frameCount": 6,
+              "fps": 6.0,
+              "loop": true,
+              "description": "Subtle breathing and weight shift."
+            },
+            {
+              "name": "move",
+              "firstFrame": 6,
+              "frameCount": 6,
+              "fps": 10.0,
+              "loop": true,
+              "description": "In-place movement cycle."
+            },
+            {
+              "name": "attack",
+              "firstFrame": 12,
+              "frameCount": 6,
+              "fps": 12.0,
+              "loop": false,
+              "description": "Primary weapon attack."
+            },
+            {
+              "name": "defend",
+              "firstFrame": 18,
+              "frameCount": 6,
+              "fps": 8.0,
+              "loop": true,
+              "description": "Guard and braced defensive posture."
+            },
+            {
+              "name": "build",
+              "firstFrame": 24,
+              "frameCount": 6,
+              "fps": 12.0,
+              "loop": true,
+              "description": "Kneeling chisel strikes against the ground."
+            },
+            {
+              "name": "berries",
+              "firstFrame": 30,
+              "frameCount": 6,
+              "fps": 9.0,
+              "loop": true,
+              "description": "Alternating low reaches into the berry basket."
+            },
+            {
+              "name": "mine",
+              "firstFrame": 36,
+              "frameCount": 6,
+              "fps": 12.0,
+              "loop": true,
+              "description": "Full overhead pickaxe swing."
+            },
+            {
+              "name": "farm",
+              "firstFrame": 42,
+              "frameCount": 6,
+              "fps": 10.0,
+              "loop": true,
+              "description": "Low hoeing pull through the soil."
+            },
+            {
+              "name": "livestock",
+              "firstFrame": 48,
+              "frameCount": 6,
+              "fps": 8.0,
+              "loop": true,
+              "description": "Upright crook guidance and calming hand gesture."
+            },
+            {
+              "name": "woodcut",
+              "firstFrame": 54,
+              "frameCount": 6,
+              "fps": 12.0,
+              "loop": true,
+              "description": "Two-handed diagonal axe chop."
+            }
+          ],
+          "teamMaskMaterials": [
+            "blue_team_cloth"
+          ],
+          "level": "lod2",
+          "targetRatio": 0.28,
+          "purpose": "far-distance animated mesh"
+        }
+      ]
+    },
+    "falangita": {
+      "sourceBlend": "diadochi-units-v2.blend",
+      "staticOBJ": "falangita.obj",
+      "runtimeMesh": "falangita.unitmesh",
+      "vertexCount": 3078,
+      "triangleCount": 1026,
+      "frameCount": 24,
+      "clipCount": 4,
+      "unitmeshBytes": 3546056,
+      "bounds": {
+        "minimum": [
+          -0.56333,
+          -0.11204,
+          -0.42063
+        ],
+        "maximum": [
+          0.43215,
+          2.88,
+          2.46826
+        ]
+      },
+      "clips": [
+        {
+          "name": "idle",
+          "firstFrame": 0,
+          "frameCount": 6,
+          "fps": 6.0,
+          "loop": true,
+          "description": "Subtle breathing and weight shift."
+        },
+        {
+          "name": "move",
+          "firstFrame": 6,
+          "frameCount": 6,
+          "fps": 10.0,
+          "loop": true,
+          "description": "In-place movement cycle."
+        },
+        {
+          "name": "attack",
+          "firstFrame": 12,
+          "frameCount": 6,
+          "fps": 12.0,
+          "loop": false,
+          "description": "Primary weapon attack."
+        },
+        {
+          "name": "defend",
+          "firstFrame": 18,
+          "frameCount": 6,
+          "fps": 8.0,
+          "loop": true,
+          "description": "Guard and braced defensive posture."
+        }
+      ],
+      "teamMaskMaterials": [
+        "blue_team_cloth"
+      ],
+      "lods": [
+        {
+          "sourceBlend": "diadochi-units-v2.blend",
+          "staticOBJ": null,
+          "runtimeMesh": "falangita-lod1.unitmesh",
+          "vertexCount": 1692,
+          "triangleCount": 564,
+          "frameCount": 24,
+          "clipCount": 4,
+          "unitmeshBytes": 1949384,
+          "bounds": {
+            "minimum": [
+              -0.56302,
+              -0.11203,
+              -0.42063
+            ],
+            "maximum": [
+              0.43183,
+              2.88,
+              2.46826
+            ]
+          },
+          "clips": [
+            {
+              "name": "idle",
+              "firstFrame": 0,
+              "frameCount": 6,
+              "fps": 6.0,
+              "loop": true,
+              "description": "Subtle breathing and weight shift."
+            },
+            {
+              "name": "move",
+              "firstFrame": 6,
+              "frameCount": 6,
+              "fps": 10.0,
+              "loop": true,
+              "description": "In-place movement cycle."
+            },
+            {
+              "name": "attack",
+              "firstFrame": 12,
+              "frameCount": 6,
+              "fps": 12.0,
+              "loop": false,
+              "description": "Primary weapon attack."
+            },
+            {
+              "name": "defend",
+              "firstFrame": 18,
+              "frameCount": 6,
+              "fps": 8.0,
+              "loop": true,
+              "description": "Guard and braced defensive posture."
+            }
+          ],
+          "teamMaskMaterials": [
+            "blue_team_cloth"
+          ],
+          "level": "lod1",
+          "targetRatio": 0.55,
+          "purpose": "medium-distance animated mesh"
+        },
+        {
+          "sourceBlend": "diadochi-units-v2.blend",
+          "staticOBJ": null,
+          "runtimeMesh": "falangita-lod2.unitmesh",
+          "vertexCount": 858,
+          "triangleCount": 286,
+          "frameCount": 24,
+          "clipCount": 4,
+          "unitmeshBytes": 988616,
+          "bounds": {
+            "minimum": [
+              -0.56404,
+              -0.11066,
+              -0.42798
+            ],
+            "maximum": [
+              0.43849,
+              2.88,
+              2.46826
+            ]
+          },
+          "clips": [
+            {
+              "name": "idle",
+              "firstFrame": 0,
+              "frameCount": 6,
+              "fps": 6.0,
+              "loop": true,
+              "description": "Subtle breathing and weight shift."
+            },
+            {
+              "name": "move",
+              "firstFrame": 6,
+              "frameCount": 6,
+              "fps": 10.0,
+              "loop": true,
+              "description": "In-place movement cycle."
+            },
+            {
+              "name": "attack",
+              "firstFrame": 12,
+              "frameCount": 6,
+              "fps": 12.0,
+              "loop": false,
+              "description": "Primary weapon attack."
+            },
+            {
+              "name": "defend",
+              "firstFrame": 18,
+              "frameCount": 6,
+              "fps": 8.0,
+              "loop": true,
+              "description": "Guard and braced defensive posture."
+            }
+          ],
+          "teamMaskMaterials": [
+            "blue_team_cloth"
+          ],
+          "level": "lod2",
+          "targetRatio": 0.28,
+          "purpose": "far-distance animated mesh"
+        }
+      ]
+    },
+    "ossibeles": {
+      "sourceBlend": "diadochi-units-v2.blend",
+      "staticOBJ": "ossibeles.obj",
+      "runtimeMesh": "ossibeles.unitmesh",
+      "vertexCount": 7302,
+      "triangleCount": 2434,
+      "frameCount": 24,
+      "clipCount": 4,
+      "unitmeshBytes": 8412104,
+      "bounds": {
+        "minimum": [
+          -1.12686,
+          -0.01188,
+          -0.64345
+        ],
+        "maximum": [
+          1.13128,
+          1.21485,
+          1.36
+        ]
+      },
+      "clips": [
+        {
+          "name": "idle",
+          "firstFrame": 0,
+          "frameCount": 6,
+          "fps": 6.0,
+          "loop": true,
+          "description": "Subtle breathing and weight shift."
+        },
+        {
+          "name": "move",
+          "firstFrame": 6,
+          "frameCount": 6,
+          "fps": 10.0,
+          "loop": true,
+          "description": "In-place movement cycle."
+        },
+        {
+          "name": "attack",
+          "firstFrame": 12,
+          "frameCount": 6,
+          "fps": 12.0,
+          "loop": false,
+          "description": "Primary weapon attack."
+        },
+        {
+          "name": "defend",
+          "firstFrame": 18,
+          "frameCount": 6,
+          "fps": 8.0,
+          "loop": true,
+          "description": "Guard and braced defensive posture."
+        }
+      ],
+      "teamMaskMaterials": [
+        "blue_team_cloth"
+      ],
+      "lods": [
+        {
+          "sourceBlend": "diadochi-units-v2.blend",
+          "staticOBJ": null,
+          "runtimeMesh": "ossibeles-lod1.unitmesh",
+          "vertexCount": 4014,
+          "triangleCount": 1338,
+          "frameCount": 24,
+          "clipCount": 4,
+          "unitmeshBytes": 4624328,
+          "bounds": {
+            "minimum": [
+              -1.12481,
+              -0.01188,
+              -0.64345
+            ],
+            "maximum": [
+              1.12598,
+              1.21563,
+              1.36
+            ]
+          },
+          "clips": [
+            {
+              "name": "idle",
+              "firstFrame": 0,
+              "frameCount": 6,
+              "fps": 6.0,
+              "loop": true,
+              "description": "Subtle breathing and weight shift."
+            },
+            {
+              "name": "move",
+              "firstFrame": 6,
+              "frameCount": 6,
+              "fps": 10.0,
+              "loop": true,
+              "description": "In-place movement cycle."
+            },
+            {
+              "name": "attack",
+              "firstFrame": 12,
+              "frameCount": 6,
+              "fps": 12.0,
+              "loop": false,
+              "description": "Primary weapon attack."
+            },
+            {
+              "name": "defend",
+              "firstFrame": 18,
+              "frameCount": 6,
+              "fps": 8.0,
+              "loop": true,
+              "description": "Guard and braced defensive posture."
+            }
+          ],
+          "teamMaskMaterials": [
+            "blue_team_cloth"
+          ],
+          "level": "lod1",
+          "targetRatio": 0.55,
+          "purpose": "medium-distance animated mesh"
+        },
+        {
+          "sourceBlend": "diadochi-units-v2.blend",
+          "staticOBJ": null,
+          "runtimeMesh": "ossibeles-lod2.unitmesh",
+          "vertexCount": 2040,
+          "triangleCount": 680,
+          "frameCount": 24,
+          "clipCount": 4,
+          "unitmeshBytes": 2350280,
+          "bounds": {
+            "minimum": [
+              -1.12172,
+              -0.01188,
+              -0.64345
+            ],
+            "maximum": [
+              1.12117,
+              1.21387,
+              1.36
+            ]
+          },
+          "clips": [
+            {
+              "name": "idle",
+              "firstFrame": 0,
+              "frameCount": 6,
+              "fps": 6.0,
+              "loop": true,
+              "description": "Subtle breathing and weight shift."
+            },
+            {
+              "name": "move",
+              "firstFrame": 6,
+              "frameCount": 6,
+              "fps": 10.0,
+              "loop": true,
+              "description": "In-place movement cycle."
+            },
+            {
+              "name": "attack",
+              "firstFrame": 12,
+              "frameCount": 6,
+              "fps": 12.0,
+              "loop": false,
+              "description": "Primary weapon attack."
+            },
+            {
+              "name": "defend",
+              "firstFrame": 18,
+              "frameCount": 6,
+              "fps": 8.0,
+              "loop": true,
+              "description": "Guard and braced defensive posture."
+            }
+          ],
+          "teamMaskMaterials": [
+            "blue_team_cloth"
+          ],
+          "level": "lod2",
+          "targetRatio": 0.28,
+          "purpose": "far-distance animated mesh"
+        }
+      ]
+    },
+    "hipparchos": {
+      "sourceBlend": "diadochi-units-v2.blend",
+      "staticOBJ": "hipparchos.obj",
+      "runtimeMesh": "hipparchos.unitmesh",
+      "vertexCount": 5370,
+      "triangleCount": 1790,
+      "frameCount": 24,
+      "clipCount": 4,
+      "unitmeshBytes": 6186440,
+      "bounds": {
+        "minimum": [
+          -0.46,
+          0.0,
+          -0.94424
+        ],
+        "maximum": [
+          0.3625,
+          2.78372,
+          1.62478
+        ]
+      },
+      "clips": [
+        {
+          "name": "idle",
+          "firstFrame": 0,
+          "frameCount": 6,
+          "fps": 6.0,
+          "loop": true,
+          "description": "Subtle breathing and weight shift."
+        },
+        {
+          "name": "move",
+          "firstFrame": 6,
+          "frameCount": 6,
+          "fps": 10.0,
+          "loop": true,
+          "description": "In-place movement cycle."
+        },
+        {
+          "name": "attack",
+          "firstFrame": 12,
+          "frameCount": 6,
+          "fps": 12.0,
+          "loop": false,
+          "description": "Primary weapon attack."
+        },
+        {
+          "name": "defend",
+          "firstFrame": 18,
+          "frameCount": 6,
+          "fps": 8.0,
+          "loop": true,
+          "description": "Guard and braced defensive posture."
+        }
+      ],
+      "teamMaskMaterials": [
+        "blue_team_cloth"
+      ],
+      "lods": [
+        {
+          "sourceBlend": "diadochi-units-v2.blend",
+          "staticOBJ": null,
+          "runtimeMesh": "hipparchos-lod1.unitmesh",
+          "vertexCount": 2952,
+          "triangleCount": 984,
+          "frameCount": 24,
+          "clipCount": 4,
+          "unitmeshBytes": 3400904,
+          "bounds": {
+            "minimum": [
+              -0.46089,
+              0.0,
+              -0.95514
+            ],
+            "maximum": [
+              0.35,
+              2.78372,
+              1.62478
+            ]
+          },
+          "clips": [
+            {
+              "name": "idle",
+              "firstFrame": 0,
+              "frameCount": 6,
+              "fps": 6.0,
+              "loop": true,
+              "description": "Subtle breathing and weight shift."
+            },
+            {
+              "name": "move",
+              "firstFrame": 6,
+              "frameCount": 6,
+              "fps": 10.0,
+              "loop": true,
+              "description": "In-place movement cycle."
+            },
+            {
+              "name": "attack",
+              "firstFrame": 12,
+              "frameCount": 6,
+              "fps": 12.0,
+              "loop": false,
+              "description": "Primary weapon attack."
+            },
+            {
+              "name": "defend",
+              "firstFrame": 18,
+              "frameCount": 6,
+              "fps": 8.0,
+              "loop": true,
+              "description": "Guard and braced defensive posture."
+            }
+          ],
+          "teamMaskMaterials": [
+            "blue_team_cloth"
+          ],
+          "level": "lod1",
+          "targetRatio": 0.55,
+          "purpose": "medium-distance animated mesh"
+        },
+        {
+          "sourceBlend": "diadochi-units-v2.blend",
+          "staticOBJ": null,
+          "runtimeMesh": "hipparchos-lod2.unitmesh",
+          "vertexCount": 1500,
+          "triangleCount": 500,
+          "frameCount": 24,
+          "clipCount": 4,
+          "unitmeshBytes": 1728200,
+          "bounds": {
+            "minimum": [
+              -0.47382,
+              0.0,
+              -0.95886
+            ],
+            "maximum": [
+              0.35,
+              2.78372,
+              1.62478
+            ]
+          },
+          "clips": [
+            {
+              "name": "idle",
+              "firstFrame": 0,
+              "frameCount": 6,
+              "fps": 6.0,
+              "loop": true,
+              "description": "Subtle breathing and weight shift."
+            },
+            {
+              "name": "move",
+              "firstFrame": 6,
+              "frameCount": 6,
+              "fps": 10.0,
+              "loop": true,
+              "description": "In-place movement cycle."
+            },
+            {
+              "name": "attack",
+              "firstFrame": 12,
+              "frameCount": 6,
+              "fps": 12.0,
+              "loop": false,
+              "description": "Primary weapon attack."
+            },
+            {
+              "name": "defend",
+              "firstFrame": 18,
+              "frameCount": 6,
+              "fps": 8.0,
+              "loop": true,
+              "description": "Guard and braced defensive posture."
+            }
+          ],
+          "teamMaskMaterials": [
+            "blue_team_cloth"
+          ],
+          "level": "lod2",
+          "targetRatio": 0.28,
+          "purpose": "far-distance animated mesh"
+        }
+      ]
+    }
+  }
+}

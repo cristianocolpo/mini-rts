@@ -2,6 +2,38 @@ import AppKit
 import MetalKit
 import simd
 
+struct MinimapMarker {
+    var position: SIMD2<UInt32>
+    var packedColor: UInt32
+    var shapeAndRadius: UInt32
+}
+
+struct FlowGPUJob {
+    var goalOffset: UInt32
+    var goalCount: UInt32
+    var flowOffset: UInt32
+    var frontierOffset: UInt32
+}
+
+struct FlowRequest {
+    var goals: [Int]
+    var signature: FlowSignature
+}
+
+final class FlowGPUBatch {
+    let orders: [Int]
+    let requests: [FlowRequest]
+    let blockedMap: [Bool]
+    let outputBuffer: MTLBuffer
+
+    init(orders: [Int], requests: [FlowRequest], blockedMap: [Bool], outputBuffer: MTLBuffer) {
+        self.orders = orders
+        self.requests = requests
+        self.blockedMap = blockedMap
+        self.outputBuffer = outputBuffer
+    }
+}
+
 final class Renderer: NSObject, MTKViewDelegate {
     static let terrainHalf: Float = 96
     static let gridSize = 192
@@ -20,11 +52,19 @@ final class Renderer: NSObject, MTKViewDelegate {
     static let mapBrushRock = 3
     static let mapBrushErase = 4
     static let mapBrushNames = ["Acqua", "Alza", "Abbassa", "Rocce", "Gomma"]
-    static let unitCount = 480
+    static let unitCount: Int = {
+        let arguments = CommandLine.arguments
+        return arguments.contains("--stress-test") || arguments.contains("--stress-test-strict") ? 480 : 5
+    }()
     static let maxUnitCount = 720
-    static let maxBuildingCount = 80
-    static let enemyCount = 36
+    static let maxBuildingCount = 240
+    static let enemyCount = 15
     static let unitTypeCount = 4
+    static let unitLODCount = 3
+    static let unitLODNearPixels: Float = 110
+    static let unitLODFarPixels: Float = 45
+    static let unitLODHysteresis: Float = 0.12
+    static let unitLODReferenceHeight: Float = 2.2
     static let workerKind = 0
     static let unitNames = ["Ergastes", "Falangita", "Ossibeles", "Hipparchos"]
     static let unitBuildTime: [Float] = [1.0, 1.5, 2.2, 1.8]
@@ -41,17 +81,34 @@ final class Renderer: NSObject, MTKViewDelegate {
         [40, 110, 80, 0],
         [90, 60, 0, 60]
     ]
-    static let buildingNames = ["Oikos", "Stratopedon", "Pyrgos"]
-    static let buildingProduces = [[0], [1, 2], [3]]
+    static let fieldKind = 3
+    static let livestockKind = 4
+    static let palisadeKind = 5
+    static let wallKind = 6
+    static let mineKind = 7
+    static let depotKind = 8
+    static let portKind = 9
+    static let schoolKind = 10
+    static let buildingNames = ["Oikos", "Stratopedon", "Pyrgos", "Campo", "Allevamento", "Palizzata", "Mura", "Miniera", "Deposito", "Porto", "Scuola"]
+    static let buildingMeshCount = buildingNames.count + 2
+    static let buildingProduces = [[0], [1, 2], [3], [], [], [], [], [], [], [], []]
     static let productionQueueLimit = 5
-    static let buildingCapacity = [8, 6, 4]
-    static let buildingHitPoints: [Float] = [1200, 900, 700]
-    static let buildingDefense = [4, 3, 5]
-    static let buildingBaseAttack = [0, 0, 2]
+    static let buildingCapacity = [8, 6, 4, 0, 0, 0, 0, 0, 4, 4, 0]
+    static let buildingHitPoints: [Float] = [1200, 900, 700, 320, 380, 520, 1100, 560, 720, 850, 780]
+    static let buildingDefense = [4, 3, 5, 1, 1, 3, 7, 2, 3, 4, 3]
+    static let buildingBaseAttack = [0, 0, 2, 0, 0, 0, 0, 0, 0, 1, 0]
     static let buildingCost = [
         [80, 160, 80, 40],
         [0, 120, 40, 0],
-        [0, 80, 80, 20]
+        [0, 80, 80, 20],
+        [40, 45, 0, 0],
+        [55, 70, 0, 0],
+        [0, 22, 2, 0],
+        [0, 6, 32, 0],
+        [0, 90, 45, 0],
+        [0, 100, 35, 0],
+        [0, 130, 90, 45],
+        [0, 140, 80, 100]
     ]
     static let startingPopulationCap = 200
     static let populationUpgradeAmount = 50
@@ -59,7 +116,15 @@ final class Renderer: NSObject, MTKViewDelegate {
     static let buildingUpgradeBaseCost = [
         [80, 120, 80, 40],
         [0, 140, 80, 40],
-        [0, 100, 140, 60]
+        [0, 100, 140, 60],
+        [60, 70, 0, 0],
+        [70, 90, 0, 0],
+        [0, 120, 100, 0],
+        [0, 80, 140, 20],
+        [0, 100, 80, 20],
+        [0, 120, 70, 20],
+        [0, 140, 100, 60],
+        [0, 160, 100, 120]
     ]
     static let buildingAttackRange: Float = 9
     static let buildingAttackCooldown: Float = 0.75
@@ -67,21 +132,28 @@ final class Renderer: NSObject, MTKViewDelegate {
     static let buildingFootprint = 5
     static let buildingHalf: Float = 2.2
     static let buildingHeight: Float = 3.2
+    static let defenseSegmentSpacing: Float = 4
+    static let constructionStages = [3, 3, 3, 2, 2, 2, 3, 3, 3, 3, 3]
+    static let constructionWorkSeconds: [Float] = [24, 20, 22, 8, 10, 5, 9, 13, 14, 24, 18]
+    static let palisadeSegmentMesh = 11
+    static let wallSegmentMesh = 12
     static let resourceFootprint = 3
     static let resourceHalf: Float = 1.55
     static let resourceAmount = 420
+    static let maxResourceCount = 256
     static let resourceTypeCount = 4
     static let food = 0
     static let wood = 1
     static let stone = 2
     static let gold = 3
-    static let resourceStyleCount = 6
+    static let resourceStyleCount = 7
     static let resourceField = 0
     static let resourceForest = 1
     static let resourceStonePile = 2
     static let resourceGoldPile = 3
     static let resourceLivestock = 4
     static let resourceOrchard = 5
+    static let resourceFishShoal = 6
     static let resourceNames = ["grano", "legname", "pietra", "argento"]
     static let factionProfiles = [
         FactionProfile(
@@ -130,9 +202,10 @@ final class Renderer: NSObject, MTKViewDelegate {
     static let commandBuildBase = 4
     static let commandBuildBarracks = 5
     static let commandBuildTower = 6
-    static let commandCount = 7
-    static let commandNames = ["Stop", "Tieni", "Attacca", "Pattuglia", "Oikos", "Stratopedon", "Pyrgos"]
+    static let commandCount = 15
+    static let commandNames = ["Stop", "Tieni", "Attacca", "Pattuglia", "Oikos", "Stratopedon", "Pyrgos", "Campo", "Allevamento", "Palizzata", "Mura", "Miniera", "Deposito", "Porto", "Scuola"]
     static let sightRadius = 11
+    static let buildingSightRadius = 18
     static let sightOffsets: [(dx: Int, dz: Int)] = {
         var offsets: [(dx: Int, dz: Int)] = []
         let r2 = sightRadius * sightRadius
@@ -168,6 +241,18 @@ final class Renderer: NSObject, MTKViewDelegate {
         return offsets
     }()
     static let fogSightLinearOffsets = fogSightOffsets.map { $0.dz * fogTextureSize + $0.dx }
+    static let fogBuildingSightRadius = (buildingSightRadius + fogTextureScale - 1) / fogTextureScale
+    static let fogBuildingSightOffsets: [(dx: Int, dz: Int)] = {
+        var offsets: [(dx: Int, dz: Int)] = []
+        let r2 = fogBuildingSightRadius * fogBuildingSightRadius
+        for dz in -fogBuildingSightRadius...fogBuildingSightRadius {
+            for dx in -fogBuildingSightRadius...fogBuildingSightRadius where dx * dx + dz * dz <= r2 {
+                offsets.append((dx, dz))
+            }
+        }
+        return offsets
+    }()
+    static let fogBuildingSightLinearOffsets = fogBuildingSightOffsets.map { $0.dz * fogTextureSize + $0.dx }
     static let minimapTextureSize = 128
     static let minimapDisplaySize = 184
     static let minimapInset = 6
@@ -176,6 +261,7 @@ final class Renderer: NSObject, MTKViewDelegate {
     static let carryIndicatorVerticesPerUnit = 12
     static let attackRange: Float = 5.0
     static let attackCooldown: Float = 0.55
+    static let targetAcquireSlices = 4
     static let friendlyDamage: Float = 0.16
     static let enemyDamage: Float = 0.06
     let playerFactionChoice: Int
@@ -183,97 +269,142 @@ final class Renderer: NSObject, MTKViewDelegate {
     let enemyFactionProfile: FactionProfile
     let device: MTLDevice
     let commandQueue: MTLCommandQueue
+    let flowCommandQueue: MTLCommandQueue?
+    let inFlightSemaphore = DispatchSemaphore(value: Renderer.inFlightBuffers)
     let pipeline: MTLRenderPipelineState
     let texturedPipeline: MTLRenderPipelineState
+    let buildingPipeline: MTLRenderPipelineState
+    let buildingPreviewPipeline: MTLRenderPipelineState
+    let unitPipeline: MTLRenderPipelineState
+    let waterPipeline: MTLRenderPipelineState
+    let shadowPipeline: MTLRenderPipelineState
     let fogPipeline: MTLRenderPipelineState
     let minimapPipeline: MTLRenderPipelineState
+    let fogComputePipeline: MTLComputePipelineState
+    let minimapComputePipeline: MTLComputePipelineState
+    let flowComputePipeline: MTLComputePipelineState
+    let guiPipeline: MTLRenderPipelineState
     let depthState: MTLDepthStencilState
+    let shadowDepthState: MTLDepthStencilState
     let fogDepthState: MTLDepthStencilState
     let planeBuffer: MTLBuffer
     let terrainTileBuffer: MTLBuffer
-    let terrainTileVertexCount: Int
+    let terrainTileIndexBuffer: MTLBuffer
+    let terrainTileIndexCount: Int
     let terrainTileInstanceBuffers: [MTLBuffer]
     let terrainAtlasTexture: MTLTexture
+    let buildingMaterialTexture: MTLTexture
+    let buildingNormalTexture: MTLTexture
+    let buildingORMTexture: MTLTexture
+    let unitMaterialTexture: MTLTexture
+    let unitNormalTexture: MTLTexture
+    let unitORMTexture: MTLTexture
+    let guiAtlasTexture: MTLTexture
     let gridBuffer: MTLBuffer
     let gridVertexCount: Int
-    let terrainHeightBuffers: [MTLBuffer]
-    let terrainHeightVertexCounts: [Int]
-    let terrainLowBuffer: MTLBuffer
-    let terrainLowVertexCount: Int
     let waterBuffer: MTLBuffer
     let waterVertexCount: Int
+    let shadowBuffer: MTLBuffer
+    let shadowVertexCount: Int
     let mapObstacleBuffer: MTLBuffer
     let mapObstacleVertexCount: Int
-    let fogTexture: MTLTexture
-    let minimapTexture: MTLTexture
-    let unitBuffers: [MTLBuffer]
-    let unitVertexCounts: [Int]
+    let fogTextures: [MTLTexture]
+    let minimapTextures: [MTLTexture]
+    let fogVisibleBuffers: [MTLBuffer]
+    let fogExploredBuffers: [MTLBuffer]
+    let minimapTerrainBuffers: [MTLBuffer]
+    let minimapMarkerBuffers: [MTLBuffer]
+    let unitBuffers: [[MTLBuffer]]
+    let unitIndexBuffers: [[MTLBuffer]]
+    let unitVertexCounts: [[Int]]
+    let unitIndexCounts: [[Int]]
+    let unitAnimationClips: [[UnitAnimationClip]]
     let buildingBuffers: [MTLBuffer]
-    let buildingVertexCounts: [Int]
+    let buildingIndexBuffers: [MTLBuffer]
+    let buildingIndexCounts: [Int]
+    let buildingMeshHeights: [Float]
     let resourceBuffers: [MTLBuffer]
     let resourceVertexCounts: [Int]
     let obstacleCubeBuffer: MTLBuffer
     let zeroInstanceBuffer: MTLBuffer
     let obstacleInstanceBuffer: MTLBuffer
-    let buildingInstanceBuffers: [MTLBuffer]
-    let terrainHeightInstanceBuffers: [[MTLBuffer]]
-    let terrainLowInstanceBuffers: [MTLBuffer]
+    let buildingInstanceBuffers: [[MTLBuffer]]
+    let resourceInstanceBuffers: [[MTLBuffer]]
     let waterInstanceBuffers: [MTLBuffer]
+    let shadowInstanceBuffers: [MTLBuffer]
     let mapObstacleInstanceBuffers: [MTLBuffer]
     let unitInstanceBuffers: [[MTLBuffer]]
     let healthBarBuffers: [MTLBuffer]
     let carryIndicatorBuffers: [MTLBuffer]
+    let guiVertexBuffer: MTLBuffer
+    let guiInstanceBuffers: [MTLBuffer]
     let obstacleCells: [Int]
     var buildingCells: [Int]
     let resourceCells: [Int]
     var blockedCells: Set<Int>
-    var pathBuffer: MTLBuffer?
+    var pathBuffers: [MTLBuffer?] = Array(repeating: nil, count: Renderer.inFlightBuffers)
     var pathVertexCount = 0
-    var shotBuffer: MTLBuffer?
+    var pathVertices: [Vertex] = []
+    var shotBuffers: [MTLBuffer?] = Array(repeating: nil, count: Renderer.inFlightBuffers)
     var shotVertexCount = 0
+    var shotVertices: [Vertex] = []
+    var renderBufferIndex = 0
     var terrainTileInstanceCount = 0
-    var buildingInstanceCount = 0
-    var resourceInstanceCount = 0
-    var terrainHeightInstanceCounts = Array(repeating: 0, count: Renderer.terrainMaxHeight)
-    var terrainLowInstanceCount = 0
+    var buildingInstanceCounts = Array(repeating: 0, count: Renderer.buildingMeshCount)
+    var resourceInstanceCounts = Array(repeating: 0, count: Renderer.resourceStyleCount)
     var waterInstanceCount = 0
+    var shadowInstanceCount = 0
     var mapObstacleInstanceCount = 0
     var healthBarVertexCount = 0
     var carryIndicatorVertexCount = 0
+    var guiInstanceCount = 0
     var terrainBufferDirty = true
     var terrainBufferIndex = 0
     var fogBufferDirty = true
     var minimapTextureDirty = true
     var unitInstanceCounts = Array(repeating: 0, count: Renderer.unitTypeCount)
-    var visibleCellMarks = Array(repeating: 0, count: Renderer.fogTextureCellCount)
-    var visibleCellStamp = 0
+    var visibleCellMarks = Array(repeating: UInt32(0), count: Renderer.fogTextureCellCount)
+    var visibleCellStamp: UInt32 = 0
     var fogSourceCells: [Int] = []
+    var fogBuildingSourceCells: [Int] = []
     var fogSourceMarks = Array(repeating: 0, count: Renderer.fogTextureCellCount)
     var fogSourceStamp = 0
     var fogExploredCells = Array(repeating: false, count: Renderer.fogTextureCellCount)
+    var fogExploredGPU = Array(repeating: UInt32(0), count: Renderer.fogTextureCellCount)
     var terrainHeights: [Int]
     var terrainWater: [Bool]
     var terrainObstacles: [Int]
-    var terrainHeightInstances = Array(repeating: [Instance](), count: Renderer.terrainMaxHeight)
-    var terrainLowInstances: [Instance] = []
     var waterInstances: [Instance] = []
+    var shadowInstances: [Instance] = []
     var mapObstacleInstances: [Instance] = []
-    var buildingInstances: [Instance] = []
+    var buildingInstancesByMesh = Array(repeating: [BuildingInstance](), count: Renderer.buildingMeshCount)
+    var resourceInstancesByStyle = Array(repeating: [Instance](), count: Renderer.resourceStyleCount)
     var terrainVisualMaterials = Array(repeating: -1, count: Renderer.cellCount)
     var terrainTileInstances: [TexturedInstance] = []
-    var fogMask = Array(repeating: UInt8(209), count: Renderer.fogTextureCellCount)
-    var minimapPixels = Array(repeating: UInt8(0), count: Renderer.minimapTextureSize * Renderer.minimapTextureSize * 4)
-    var unitInstancesByKind = Array(repeating: [Instance](), count: Renderer.unitTypeCount)
+    var minimapTerrainCells = Array(repeating: UInt32(0), count: Renderer.cellCount)
+    var minimapMarkers: [MinimapMarker] = []
+    var minimapMarkerCount = 0
+    var minimapComputeDirty = Array(repeating: true, count: Renderer.inFlightBuffers)
+    var activeUnitLOD = 1
+    var unitInstancesByKind = Array(repeating: [UnitInstance](), count: Renderer.unitTypeCount)
     var healthBarVertices: [Vertex] = []
     var carryIndicatorVertices: [Vertex] = []
     var unitGridBuckets = Array(repeating: [Int](), count: Renderer.unitGridBucketCount)
+    var friendlyUnitGridBuckets = Array(repeating: [Int](), count: Renderer.unitGridBucketCount)
+    var hostileUnitGridBuckets = Array(repeating: [Int](), count: Renderer.unitGridBucketCount)
     var liveUnitIndices: [Int] = []
     var friendlyLiveUnitIndices: [Int] = []
     var hostileLiveUnitIndices: [Int] = []
     var buildings: [Building]
     var resourceNodes: [ResourceNode]
     var resourceStock = Array(repeating: 0, count: Renderer.resourceTypeCount)
-    var factionTeams = [0, 1]
+    var factionTeams = [0, 1, 1, 1]
+    var factionRelations: [[DiplomaticStatus]] = [
+        [.allied, .hostile, .hostile, .hostile],
+        [.hostile, .allied, .neutral, .neutral],
+        [.hostile, .neutral, .allied, .neutral],
+        [.hostile, .neutral, .neutral, .allied]
+    ]
     var factionResourceStock = [
         Array(repeating: 0, count: Renderer.resourceTypeCount),
         Renderer.enemyStartingResources
@@ -285,28 +416,49 @@ final class Renderer: NSObject, MTKViewDelegate {
     var units: [Unit]
     var flows: [Int: [Int]] = [:]
     var flowSignatures: [Int: FlowSignature] = [:]
+    var desiredFlowRequests: [Int: FlowRequest] = [:]
+    var desiredFlowBlockedMap = Array(repeating: false, count: Renderer.cellCount)
+    var dirtyFlowOrders = Set<Int>()
+    var flowBatchInFlight: FlowGPUBatch?
+    var completedFlowBatch: (batch: FlowGPUBatch, succeeded: Bool)?
+    let flowCompletionLock = NSLock()
+    var flowGPUFailed = false
+    let verifyGPUFlows = ProcessInfo.processInfo.environment["MINIRTS_VERIFY_GPU_FLOW"] == "1"
     var nextOrder = 1
     var pendingCommand = -1
+    var pendingGarrisonBuilding = -1
+    var buildingIncomeTimer: Float = 0
     var buildPreviewCell = -1
     var buildPreviewKind = -1
     var buildPreviewValid = false
+    var buildPreviewYaw: Float = 0
+    var wallPreviewStartCell = -1
+    var wallPreviewCells: [Int] = []
+    var wallPreviewYaws: [Float] = []
+    var wallPreviewValid = false
+    var nextConstructionGroup = 1
     var frameIndex = 0
+    var renderTime: Float = 0
     var mapEditorEnabled = false
     var mapBrush = Renderer.mapBrushWater
     var mapBrushRadius = 2
     var cameraCenter = SIMD3<Float>(0, 0, 0)
     var cameraYaw: Float = 0
     var cameraHeight: Float = 44
+    var edgePanDirection = SIMD2<Float>(repeating: 0)
     var cameraChangedThisFrame = true
     var keys = Set<String>()
     var fpsStats = FPSStats()
     var profiler = FrameProfiler()
     var enemyAIEnabled = true
     var enemyAI = EnemyAIState()
+    var aiDifficulty: AIDifficulty = .medio
+    var enemyAttackTimer: Float = 0
     var matchLogger: MatchLogger?
     var multiplayer: MultiplayerSession?
     var multiplayerSnapshotTimer: Float = 0
     var matchFinished = false
+    var fogOfWarDisabled = false
     var exploredCells = Array(repeating: false, count: Renderer.cellCount)
     var exploredCellCount = 0
     var lastLoggedExploredPercent = -1
@@ -327,6 +479,7 @@ final class Renderer: NSObject, MTKViewDelegate {
         }
         self.device = device
         self.commandQueue = queue
+        self.flowCommandQueue = device.makeCommandQueue()
         let shaderURL = Bundle.module.url(forResource: "Shaders", withExtension: "metal")!
         let shaderSource = try! String(contentsOf: shaderURL)
         let library = try! device.makeLibrary(source: shaderSource, options: nil)
@@ -349,6 +502,51 @@ final class Renderer: NSObject, MTKViewDelegate {
         texturedPipelineDescriptor.colorAttachments[0].pixelFormat = view.colorPixelFormat
         texturedPipelineDescriptor.depthAttachmentPixelFormat = view.depthStencilPixelFormat
         self.texturedPipeline = try! device.makeRenderPipelineState(descriptor: texturedPipelineDescriptor)
+        let buildingPipelineDescriptor = MTLRenderPipelineDescriptor()
+        buildingPipelineDescriptor.vertexFunction = library.makeFunction(name: "building_vertex")
+        buildingPipelineDescriptor.fragmentFunction = library.makeFunction(name: "building_fragment")
+        buildingPipelineDescriptor.colorAttachments[0].pixelFormat = view.colorPixelFormat
+        buildingPipelineDescriptor.depthAttachmentPixelFormat = view.depthStencilPixelFormat
+        self.buildingPipeline = try! device.makeRenderPipelineState(descriptor: buildingPipelineDescriptor)
+        let buildingPreviewPipelineDescriptor = MTLRenderPipelineDescriptor()
+        buildingPreviewPipelineDescriptor.vertexFunction = library.makeFunction(name: "building_vertex")
+        buildingPreviewPipelineDescriptor.fragmentFunction = library.makeFunction(name: "building_fragment")
+        buildingPreviewPipelineDescriptor.colorAttachments[0].pixelFormat = view.colorPixelFormat
+        buildingPreviewPipelineDescriptor.colorAttachments[0].isBlendingEnabled = true
+        buildingPreviewPipelineDescriptor.colorAttachments[0].sourceRGBBlendFactor = .sourceAlpha
+        buildingPreviewPipelineDescriptor.colorAttachments[0].destinationRGBBlendFactor = .oneMinusSourceAlpha
+        buildingPreviewPipelineDescriptor.colorAttachments[0].sourceAlphaBlendFactor = .one
+        buildingPreviewPipelineDescriptor.colorAttachments[0].destinationAlphaBlendFactor = .oneMinusSourceAlpha
+        buildingPreviewPipelineDescriptor.depthAttachmentPixelFormat = view.depthStencilPixelFormat
+        self.buildingPreviewPipeline = try! device.makeRenderPipelineState(descriptor: buildingPreviewPipelineDescriptor)
+        let unitPipelineDescriptor = MTLRenderPipelineDescriptor()
+        unitPipelineDescriptor.vertexFunction = library.makeFunction(name: "unit_vertex")
+        unitPipelineDescriptor.fragmentFunction = library.makeFunction(name: "unit_fragment")
+        unitPipelineDescriptor.colorAttachments[0].pixelFormat = view.colorPixelFormat
+        unitPipelineDescriptor.depthAttachmentPixelFormat = view.depthStencilPixelFormat
+        self.unitPipeline = try! device.makeRenderPipelineState(descriptor: unitPipelineDescriptor)
+        let waterPipelineDescriptor = MTLRenderPipelineDescriptor()
+        waterPipelineDescriptor.vertexFunction = library.makeFunction(name: "water_vertex")
+        waterPipelineDescriptor.fragmentFunction = library.makeFunction(name: "water_fragment")
+        waterPipelineDescriptor.colorAttachments[0].pixelFormat = view.colorPixelFormat
+        waterPipelineDescriptor.colorAttachments[0].isBlendingEnabled = true
+        waterPipelineDescriptor.colorAttachments[0].sourceRGBBlendFactor = .sourceAlpha
+        waterPipelineDescriptor.colorAttachments[0].destinationRGBBlendFactor = .oneMinusSourceAlpha
+        waterPipelineDescriptor.colorAttachments[0].sourceAlphaBlendFactor = .one
+        waterPipelineDescriptor.colorAttachments[0].destinationAlphaBlendFactor = .oneMinusSourceAlpha
+        waterPipelineDescriptor.depthAttachmentPixelFormat = view.depthStencilPixelFormat
+        self.waterPipeline = try! device.makeRenderPipelineState(descriptor: waterPipelineDescriptor)
+        let shadowPipelineDescriptor = MTLRenderPipelineDescriptor()
+        shadowPipelineDescriptor.vertexFunction = library.makeFunction(name: "shadow_vertex")
+        shadowPipelineDescriptor.fragmentFunction = library.makeFunction(name: "shadow_fragment")
+        shadowPipelineDescriptor.colorAttachments[0].pixelFormat = view.colorPixelFormat
+        shadowPipelineDescriptor.colorAttachments[0].isBlendingEnabled = true
+        shadowPipelineDescriptor.colorAttachments[0].sourceRGBBlendFactor = .sourceAlpha
+        shadowPipelineDescriptor.colorAttachments[0].destinationRGBBlendFactor = .oneMinusSourceAlpha
+        shadowPipelineDescriptor.colorAttachments[0].sourceAlphaBlendFactor = .one
+        shadowPipelineDescriptor.colorAttachments[0].destinationAlphaBlendFactor = .oneMinusSourceAlpha
+        shadowPipelineDescriptor.depthAttachmentPixelFormat = view.depthStencilPixelFormat
+        self.shadowPipeline = try! device.makeRenderPipelineState(descriptor: shadowPipelineDescriptor)
         let fogPipelineDescriptor = MTLRenderPipelineDescriptor()
         fogPipelineDescriptor.vertexFunction = library.makeFunction(name: "fog_vertex")
         fogPipelineDescriptor.fragmentFunction = library.makeFunction(name: "fog_fragment")
@@ -375,24 +573,62 @@ final class Renderer: NSObject, MTKViewDelegate {
         minimapPipelineDescriptor.colorAttachments[0].destinationAlphaBlendFactor = .oneMinusSourceAlpha
         minimapPipelineDescriptor.depthAttachmentPixelFormat = view.depthStencilPixelFormat
         self.minimapPipeline = try! device.makeRenderPipelineState(descriptor: minimapPipelineDescriptor)
+        self.fogComputePipeline = try! device.makeComputePipelineState(function: library.makeFunction(name: "fog_compose")!)
+        self.minimapComputePipeline = try! device.makeComputePipelineState(function: library.makeFunction(name: "minimap_compose")!)
+        self.flowComputePipeline = try! device.makeComputePipelineState(function: library.makeFunction(name: "flow_field_build")!)
+        let guiPipelineDescriptor = MTLRenderPipelineDescriptor()
+        guiPipelineDescriptor.vertexFunction = library.makeFunction(name: "gui_vertex")
+        guiPipelineDescriptor.fragmentFunction = library.makeFunction(name: "gui_fragment")
+        guiPipelineDescriptor.colorAttachments[0].pixelFormat = view.colorPixelFormat
+        guiPipelineDescriptor.colorAttachments[0].isBlendingEnabled = true
+        guiPipelineDescriptor.colorAttachments[0].rgbBlendOperation = .add
+        guiPipelineDescriptor.colorAttachments[0].alphaBlendOperation = .add
+        guiPipelineDescriptor.colorAttachments[0].sourceRGBBlendFactor = .sourceAlpha
+        guiPipelineDescriptor.colorAttachments[0].destinationRGBBlendFactor = .oneMinusSourceAlpha
+        guiPipelineDescriptor.colorAttachments[0].sourceAlphaBlendFactor = .one
+        guiPipelineDescriptor.colorAttachments[0].destinationAlphaBlendFactor = .oneMinusSourceAlpha
+        self.guiPipeline = try! device.makeRenderPipelineState(descriptor: guiPipelineDescriptor)
         let depthDescriptor = MTLDepthStencilDescriptor()
         depthDescriptor.depthCompareFunction = .lessEqual
         depthDescriptor.isDepthWriteEnabled = true
         self.depthState = device.makeDepthStencilState(descriptor: depthDescriptor)!
+        let shadowDepthDescriptor = MTLDepthStencilDescriptor()
+        shadowDepthDescriptor.depthCompareFunction = .lessEqual
+        shadowDepthDescriptor.isDepthWriteEnabled = false
+        self.shadowDepthState = device.makeDepthStencilState(descriptor: shadowDepthDescriptor)!
         let fogDepthDescriptor = MTLDepthStencilDescriptor()
         fogDepthDescriptor.depthCompareFunction = .always
         fogDepthDescriptor.isDepthWriteEnabled = false
         self.fogDepthState = device.makeDepthStencilState(descriptor: fogDepthDescriptor)!
         let plane = Renderer.makePlane()
         let terrainTileMesh = Renderer.makeTerrainTileMesh()
+        let terrainTileIndices: [UInt16] = [0, 1, 2, 1, 3, 2]
         let grid = Renderer.makeGrid()
-        let terrainHeightMeshes = Renderer.makeTerrainHeightMeshes()
-        let terrainLowMesh = Renderer.makeTerrainLowMesh()
         let waterMesh = Renderer.makeWaterMesh()
+        let shadowMesh = Renderer.makeShadowMesh()
         let mapObstacleMesh = Renderer.makeMapObstacleMesh()
-        let unitMeshes = Renderer.makeUnitMeshes()
-        let buildingMeshes = Renderer.makeBuildingMeshes()
+        let unitMeshAssetsByLOD = (0..<Renderer.unitLODCount).map { Renderer.loadUnitMeshAssets(lod: $0) }
+        for lod in 1..<Renderer.unitLODCount {
+            for kind in 0..<Renderer.unitTypeCount {
+                let base = unitMeshAssetsByLOD[0][kind]
+                let asset = unitMeshAssetsByLOD[lod][kind]
+                precondition(asset.frameCount == base.frameCount, "Unit LOD frame counts must match")
+                precondition(asset.clips.count == base.clips.count, "Unit LOD clip counts must match")
+                for (clip, baseClip) in zip(asset.clips, base.clips) {
+                    precondition(
+                        clip.name == baseClip.name &&
+                        clip.firstFrame == baseClip.firstFrame &&
+                        clip.frameCount == baseClip.frameCount &&
+                        clip.fps == baseClip.fps,
+                        "Unit LOD animation clips must match"
+                    )
+                }
+            }
+        }
+        let buildingMeshes = Renderer.loadBuildingMeshes()
+        precondition(buildingMeshes.count == Renderer.buildingMeshCount, "Buildings need eleven primary meshes plus two defensive segments")
         let resourceMeshes = Renderer.makeResourceMeshes()
+        precondition(resourceMeshes.count == Renderer.resourceStyleCount, "Every resource style needs one runtime mesh")
         let obstacleCube = Renderer.makeObstacleCube()
         let buildings = Renderer.makeBuildings()
         let buildingCells = Renderer.makeBuildingCells(buildings)
@@ -400,6 +636,9 @@ final class Renderer: NSObject, MTKViewDelegate {
         let resourceCells = Renderer.makeResourceCells(resources)
         let obstacles = Renderer.makeObstacleCells()
         let terrain = Renderer.makeTerrain()
+        for resource in resources where resource.style == Renderer.resourceFishShoal {
+            precondition(terrain.water[Renderer.cellFor(resource.position)], "Fish shoals must start in water")
+        }
         let terrainBlocked = Renderer.makeTerrainBlockedCells(heights: terrain.heights, water: terrain.water, obstacles: terrain.obstacles)
         let blockedCells = Set(obstacles + buildingCells + resourceCells + terrainBlocked)
         let units = Renderer.makeUnits(blocked: blockedCells)
@@ -408,9 +647,87 @@ final class Renderer: NSObject, MTKViewDelegate {
             let center = Renderer.cellCenter(cell)
             return Instance(offset: SIMD4<Float>(center.x, center.y, center.z, 0), tint: SIMD4<Float>(1, 1, 1, 1))
         }
-        self.planeBuffer = device.makeBuffer(bytes: plane, length: MemoryLayout<Vertex>.stride * plane.count)!
-        self.terrainTileVertexCount = terrainTileMesh.count
-        self.terrainTileBuffer = device.makeBuffer(bytes: terrainTileMesh, length: MemoryLayout<TexturedVertex>.stride * terrainTileMesh.count)!
+        let guiQuad = Renderer.makeGUIQuad()
+        guard let staticUploadCommandBuffer = queue.makeCommandBuffer(),
+              let staticUploadEncoder = staticUploadCommandBuffer.makeBlitCommandEncoder() else {
+            fatalError("Could not create the static asset upload")
+        }
+        staticUploadCommandBuffer.label = "Static asset upload"
+        staticUploadEncoder.label = "Static asset copies"
+        var staticStagingBuffers: [MTLBuffer] = []
+        func makePrivateStaticBuffer<Element>(_ elements: [Element], label: String) -> MTLBuffer {
+            let length = MemoryLayout<Element>.stride * elements.count
+            guard length > 0,
+                  let stagingBuffer = device.makeBuffer(length: length, options: .storageModeShared),
+                  let privateBuffer = device.makeBuffer(length: length, options: .storageModePrivate) else {
+                fatalError("Could not allocate static buffer \(label)")
+            }
+            elements.withUnsafeBytes { bytes in
+                stagingBuffer.contents().copyMemory(from: bytes.baseAddress!, byteCount: length)
+            }
+            stagingBuffer.label = "\(label) staging"
+            privateBuffer.label = label
+            staticStagingBuffers.append(stagingBuffer)
+            staticUploadEncoder.copy(
+                from: stagingBuffer,
+                sourceOffset: 0,
+                to: privateBuffer,
+                destinationOffset: 0,
+                size: length
+            )
+            return privateBuffer
+        }
+        precondition(MemoryLayout<PackedUnitVertex>.stride == 36, "Packed unit vertex layout changed")
+        precondition(MemoryLayout<PackedBuildingVertex>.stride == 32, "Packed building vertex layout changed")
+        self.planeBuffer = makePrivateStaticBuffer(plane, label: "Plane vertices")
+        self.terrainTileBuffer = makePrivateStaticBuffer(terrainTileMesh, label: "Terrain tile vertices")
+        self.terrainTileIndexBuffer = makePrivateStaticBuffer(terrainTileIndices, label: "Terrain tile indices")
+        self.terrainTileIndexCount = terrainTileIndices.count
+        self.gridVertexCount = grid.count
+        self.gridBuffer = makePrivateStaticBuffer(grid, label: "Grid vertices")
+        self.waterBuffer = makePrivateStaticBuffer(waterMesh, label: "Water vertices")
+        self.waterVertexCount = waterMesh.count
+        self.shadowBuffer = makePrivateStaticBuffer(shadowMesh, label: "Shadow vertices")
+        self.shadowVertexCount = shadowMesh.count
+        self.mapObstacleBuffer = makePrivateStaticBuffer(mapObstacleMesh, label: "Map obstacle vertices")
+        self.mapObstacleVertexCount = mapObstacleMesh.count
+        self.unitBuffers = unitMeshAssetsByLOD.enumerated().map { lod, assets in
+            assets.enumerated().map { kind, asset in
+                makePrivateStaticBuffer(asset.vertices.map(PackedUnitVertex.init), label: "Unit LOD \(lod) kind \(kind) vertices")
+            }
+        }
+        self.unitIndexBuffers = unitMeshAssetsByLOD.enumerated().map { lod, assets in
+            assets.enumerated().map { kind, asset in
+                makePrivateStaticBuffer(asset.indices, label: "Unit LOD \(lod) kind \(kind) indices")
+            }
+        }
+        self.unitVertexCounts = unitMeshAssetsByLOD.map { $0.map(\.vertexCount) }
+        self.unitIndexCounts = unitMeshAssetsByLOD.map { $0.map { $0.indices.count } }
+        self.unitAnimationClips = unitMeshAssetsByLOD[0].map(\.clips)
+        self.buildingBuffers = buildingMeshes.enumerated().map { index, mesh in
+            makePrivateStaticBuffer(mesh.vertices.map(PackedBuildingVertex.init), label: "Building \(index) vertices")
+        }
+        self.buildingIndexBuffers = buildingMeshes.enumerated().map { index, mesh in
+            makePrivateStaticBuffer(mesh.indices, label: "Building \(index) indices")
+        }
+        self.buildingIndexCounts = buildingMeshes.map { $0.indices.count }
+        self.buildingMeshHeights = buildingMeshes.map { mesh in
+            mesh.vertices.reduce(Float(0)) { max($0, $1.position.y) }
+        }
+        self.resourceBuffers = resourceMeshes.enumerated().map { index, mesh in
+            makePrivateStaticBuffer(mesh, label: "Resource \(index) vertices")
+        }
+        self.resourceVertexCounts = resourceMeshes.map(\.count)
+        self.obstacleCubeBuffer = makePrivateStaticBuffer(obstacleCube, label: "Obstacle cube vertices")
+        self.zeroInstanceBuffer = makePrivateStaticBuffer(zeroOffset, label: "Zero instance")
+        self.obstacleInstanceBuffer = makePrivateStaticBuffer(obstacleOffsets, label: "Obstacle instances")
+        self.guiVertexBuffer = makePrivateStaticBuffer(guiQuad, label: "GUI vertices")
+        staticUploadEncoder.endEncoding()
+        let retainedStagingBuffers = staticStagingBuffers
+        staticUploadCommandBuffer.addCompletedHandler { _ in
+            _ = retainedStagingBuffers
+        }
+        staticUploadCommandBuffer.commit()
         self.terrainTileInstanceBuffers = (0..<Renderer.inFlightBuffers).map { _ in
             device.makeBuffer(length: MemoryLayout<TexturedInstance>.stride * Renderer.cellCount)!
         }
@@ -418,49 +735,121 @@ final class Renderer: NSObject, MTKViewDelegate {
         guard let terrainAtlasURL = Renderer.assetURL(name: "diadochi-terrain-atlas", extension: "png", subdirectory: "Assets/Generated/Textures") else {
             fatalError("Missing terrain texture asset")
         }
-        self.terrainAtlasTexture = try! textureLoader.newTexture(URL: terrainAtlasURL, options: [.SRGB: false])
-        self.gridVertexCount = grid.count
-        self.gridBuffer = device.makeBuffer(bytes: grid, length: MemoryLayout<Vertex>.stride * grid.count)!
-        self.terrainHeightBuffers = terrainHeightMeshes.map { device.makeBuffer(bytes: $0, length: MemoryLayout<Vertex>.stride * $0.count)! }
-        self.terrainHeightVertexCounts = terrainHeightMeshes.map(\.count)
-        self.terrainLowBuffer = device.makeBuffer(bytes: terrainLowMesh, length: MemoryLayout<Vertex>.stride * terrainLowMesh.count)!
-        self.terrainLowVertexCount = terrainLowMesh.count
-        self.waterBuffer = device.makeBuffer(bytes: waterMesh, length: MemoryLayout<Vertex>.stride * waterMesh.count)!
-        self.waterVertexCount = waterMesh.count
-        self.mapObstacleBuffer = device.makeBuffer(bytes: mapObstacleMesh, length: MemoryLayout<Vertex>.stride * mapObstacleMesh.count)!
-        self.mapObstacleVertexCount = mapObstacleMesh.count
-        let fogTextureDescriptor = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: .r8Unorm, width: Renderer.fogTextureSize, height: Renderer.fogTextureSize, mipmapped: false)
-        fogTextureDescriptor.usage = [.shaderRead]
-        fogTextureDescriptor.storageMode = .shared
-        self.fogTexture = device.makeTexture(descriptor: fogTextureDescriptor)!
-        let minimapTextureDescriptor = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: .rgba8Unorm, width: Renderer.minimapTextureSize, height: Renderer.minimapTextureSize, mipmapped: false)
-        minimapTextureDescriptor.usage = [.shaderRead]
-        minimapTextureDescriptor.storageMode = .shared
-        self.minimapTexture = device.makeTexture(descriptor: minimapTextureDescriptor)!
-        self.unitBuffers = unitMeshes.map { device.makeBuffer(bytes: $0, length: MemoryLayout<Vertex>.stride * $0.count)! }
-        self.unitVertexCounts = unitMeshes.map(\.count)
-        self.buildingBuffers = buildingMeshes.map { device.makeBuffer(bytes: $0, length: MemoryLayout<Vertex>.stride * $0.count)! }
-        self.buildingVertexCounts = buildingMeshes.map(\.count)
-        self.resourceBuffers = resourceMeshes.map { device.makeBuffer(bytes: $0, length: MemoryLayout<Vertex>.stride * $0.count)! }
-        self.resourceVertexCounts = resourceMeshes.map(\.count)
-        self.obstacleCubeBuffer = device.makeBuffer(bytes: obstacleCube, length: MemoryLayout<Vertex>.stride * obstacleCube.count)!
-        self.zeroInstanceBuffer = device.makeBuffer(bytes: zeroOffset, length: MemoryLayout<Instance>.stride)!
-        self.obstacleInstanceBuffer = device.makeBuffer(bytes: obstacleOffsets, length: MemoryLayout<Instance>.stride * obstacleOffsets.count)!
-        self.buildingInstanceBuffers = (0..<Renderer.inFlightBuffers).map { _ in device.makeBuffer(length: MemoryLayout<Instance>.stride * Renderer.maxBuildingCount)! }
-        self.terrainHeightInstanceBuffers = (0..<Renderer.terrainMaxHeight).map { _ in
-            (0..<Renderer.inFlightBuffers).map { _ in device.makeBuffer(length: MemoryLayout<Instance>.stride * Renderer.cellCount)! }
+        self.terrainAtlasTexture = try! textureLoader.newTexture(URL: terrainAtlasURL, options: [
+            .SRGB: false,
+            .generateMipmaps: true,
+            .textureStorageMode: MTLStorageMode.private.rawValue,
+            .textureUsage: MTLTextureUsage.shaderRead.rawValue
+        ])
+        guard let buildingMaterialsURL = Renderer.assetURL(name: "diadochi-building-material-atlas-v2", extension: "png", subdirectory: "Assets/Generated/Textures") else {
+            fatalError("Missing building material atlas")
         }
-        self.terrainLowInstanceBuffers = (0..<Renderer.inFlightBuffers).map { _ in device.makeBuffer(length: MemoryLayout<Instance>.stride * Renderer.cellCount)! }
+        let buildingTextureOrigin = MTKTextureLoader.Origin.bottomLeft.rawValue
+        self.buildingMaterialTexture = try! textureLoader.newTexture(
+            URL: buildingMaterialsURL,
+            options: [.SRGB: true, .origin: buildingTextureOrigin, .generateMipmaps: true,
+                      .textureStorageMode: MTLStorageMode.private.rawValue, .textureUsage: MTLTextureUsage.shaderRead.rawValue]
+        )
+        guard let buildingNormalURL = Renderer.assetURL(name: "diadochi-building-normal-atlas-v2", extension: "png", subdirectory: "Assets/Generated/Textures") else {
+            fatalError("Missing building normal atlas")
+        }
+        self.buildingNormalTexture = try! textureLoader.newTexture(
+            URL: buildingNormalURL,
+            options: [.SRGB: false, .origin: buildingTextureOrigin, .generateMipmaps: true,
+                      .textureStorageMode: MTLStorageMode.private.rawValue, .textureUsage: MTLTextureUsage.shaderRead.rawValue]
+        )
+        guard let buildingORMURL = Renderer.assetURL(name: "diadochi-building-orm-atlas-v2", extension: "png", subdirectory: "Assets/Generated/Textures") else {
+            fatalError("Missing building ORM atlas")
+        }
+        self.buildingORMTexture = try! textureLoader.newTexture(
+            URL: buildingORMURL,
+            options: [.SRGB: false, .origin: buildingTextureOrigin, .generateMipmaps: true,
+                      .textureStorageMode: MTLStorageMode.private.rawValue, .textureUsage: MTLTextureUsage.shaderRead.rawValue]
+        )
+        guard let unitMaterialsURL = Renderer.assetURL(name: "diadochi-unit-material-atlas-v2", extension: "png", subdirectory: "Assets/Generated/Textures") else {
+            fatalError("Missing unit material atlas")
+        }
+        let unitTextureOrigin = MTKTextureLoader.Origin.bottomLeft.rawValue
+        self.unitMaterialTexture = try! textureLoader.newTexture(
+            URL: unitMaterialsURL,
+            options: [.SRGB: true, .origin: unitTextureOrigin, .generateMipmaps: true,
+                      .textureStorageMode: MTLStorageMode.private.rawValue, .textureUsage: MTLTextureUsage.shaderRead.rawValue]
+        )
+        guard let unitNormalURL = Renderer.assetURL(name: "diadochi-unit-normal-atlas-v2", extension: "png", subdirectory: "Assets/Generated/Textures") else {
+            fatalError("Missing unit normal atlas")
+        }
+        self.unitNormalTexture = try! textureLoader.newTexture(
+            URL: unitNormalURL,
+            options: [.SRGB: false, .origin: unitTextureOrigin, .generateMipmaps: true,
+                      .textureStorageMode: MTLStorageMode.private.rawValue, .textureUsage: MTLTextureUsage.shaderRead.rawValue]
+        )
+        guard let unitORMURL = Renderer.assetURL(name: "diadochi-unit-orm-atlas-v2", extension: "png", subdirectory: "Assets/Generated/Textures") else {
+            fatalError("Missing unit ORM atlas")
+        }
+        self.unitORMTexture = try! textureLoader.newTexture(
+            URL: unitORMURL,
+            options: [.SRGB: false, .origin: unitTextureOrigin, .generateMipmaps: true,
+                      .textureStorageMode: MTLStorageMode.private.rawValue, .textureUsage: MTLTextureUsage.shaderRead.rawValue]
+        )
+        guard let guiAtlasURL = Renderer.assetURL(name: "diadochi-gui-atlas", extension: "png", subdirectory: "Assets/Generated/GUI") else {
+            fatalError("Missing GUI texture asset")
+        }
+        self.guiAtlasTexture = try! textureLoader.newTexture(URL: guiAtlasURL, options: [
+            .SRGB: false,
+            .textureStorageMode: MTLStorageMode.private.rawValue,
+            .textureUsage: MTLTextureUsage.shaderRead.rawValue
+        ])
+        let fogTextureDescriptor = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: .r8Unorm, width: Renderer.fogTextureSize, height: Renderer.fogTextureSize, mipmapped: false)
+        fogTextureDescriptor.usage = [.shaderRead, .shaderWrite]
+        fogTextureDescriptor.storageMode = .private
+        self.fogTextures = (0..<Renderer.inFlightBuffers).map { _ in
+            device.makeTexture(descriptor: fogTextureDescriptor)!
+        }
+        let minimapTextureDescriptor = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: .rgba8Unorm, width: Renderer.minimapTextureSize, height: Renderer.minimapTextureSize, mipmapped: false)
+        minimapTextureDescriptor.usage = [.shaderRead, .shaderWrite]
+        minimapTextureDescriptor.storageMode = .private
+        self.minimapTextures = (0..<Renderer.inFlightBuffers).map { _ in
+            device.makeTexture(descriptor: minimapTextureDescriptor)!
+        }
+        self.fogVisibleBuffers = (0..<Renderer.inFlightBuffers).map { _ in
+            device.makeBuffer(length: MemoryLayout<UInt32>.stride * Renderer.fogTextureCellCount)!
+        }
+        self.fogExploredBuffers = (0..<Renderer.inFlightBuffers).map { _ in
+            device.makeBuffer(length: MemoryLayout<UInt32>.stride * Renderer.fogTextureCellCount)!
+        }
+        self.minimapTerrainBuffers = (0..<Renderer.inFlightBuffers).map { _ in
+            device.makeBuffer(length: MemoryLayout<UInt32>.stride * Renderer.cellCount)!
+        }
+        let minimapMarkerCapacity = Renderer.maxResourceCount + Renderer.maxBuildingCount + Renderer.maxUnitCount * 2 + 8
+        self.minimapMarkerBuffers = (0..<Renderer.inFlightBuffers).map { _ in
+            device.makeBuffer(length: MemoryLayout<MinimapMarker>.stride * minimapMarkerCapacity)!
+        }
+        self.buildingInstanceBuffers = (0..<Renderer.buildingMeshCount).map { _ in
+            (0..<Renderer.inFlightBuffers).map { _ in
+                device.makeBuffer(length: MemoryLayout<BuildingInstance>.stride * Renderer.maxBuildingCount)!
+            }
+        }
+        self.resourceInstanceBuffers = (0..<Renderer.resourceStyleCount).map { _ in
+            (0..<Renderer.inFlightBuffers).map { _ in
+                device.makeBuffer(length: MemoryLayout<Instance>.stride * Renderer.maxResourceCount)!
+            }
+        }
         self.waterInstanceBuffers = (0..<Renderer.inFlightBuffers).map { _ in device.makeBuffer(length: MemoryLayout<Instance>.stride * Renderer.cellCount)! }
+        self.shadowInstanceBuffers = (0..<Renderer.inFlightBuffers).map { _ in
+            device.makeBuffer(length: MemoryLayout<Instance>.stride * (Renderer.maxUnitCount + Renderer.maxBuildingCount + Renderer.maxResourceCount))!
+        }
         self.mapObstacleInstanceBuffers = (0..<Renderer.inFlightBuffers).map { _ in device.makeBuffer(length: MemoryLayout<Instance>.stride * Renderer.cellCount)! }
         self.unitInstanceBuffers = (0..<Renderer.unitTypeCount).map { _ in
-            (0..<Renderer.inFlightBuffers).map { _ in device.makeBuffer(length: MemoryLayout<Instance>.stride * Renderer.maxUnitCount)! }
+            (0..<Renderer.inFlightBuffers).map { _ in device.makeBuffer(length: MemoryLayout<UnitInstance>.stride * Renderer.maxUnitCount)! }
         }
         self.healthBarBuffers = (0..<Renderer.inFlightBuffers).map { _ in
             device.makeBuffer(length: MemoryLayout<Vertex>.stride * Renderer.maxUnitCount * Renderer.healthBarVerticesPerUnit)!
         }
         self.carryIndicatorBuffers = (0..<Renderer.inFlightBuffers).map { _ in
             device.makeBuffer(length: MemoryLayout<Vertex>.stride * Renderer.maxUnitCount * Renderer.carryIndicatorVerticesPerUnit)!
+        }
+        self.guiInstanceBuffers = (0..<Renderer.inFlightBuffers).map { _ in
+            device.makeBuffer(length: MemoryLayout<GUIInstance>.stride * 128)!
         }
         self.obstacleCells = obstacles
         self.buildingCells = buildingCells
@@ -474,28 +863,46 @@ final class Renderer: NSObject, MTKViewDelegate {
         self.units = units
         self.populationCap = max(Renderer.startingPopulationCap, units.filter { $0.faction == Renderer.playerFaction && $0.health > 0 }.count + 20)
         self.factionPopulationCaps[Renderer.playerFaction] = self.populationCap
+        let diffMult = aiDifficulty.startingResourcesMultiplier
+        self.factionResourceStock[Renderer.firstEnemyFaction] = Renderer.enemyStartingResources.map { Int(Float($0) * diffMult) }
+        self.factionPopulationCaps[Renderer.firstEnemyFaction] = aiDifficulty.startingPopulationCap
         super.init()
-        for i in terrainHeightInstances.indices {
-            terrainHeightInstances[i].reserveCapacity(Renderer.cellCount / 8)
-        }
-        terrainLowInstances.reserveCapacity(Renderer.cellCount / 16)
         waterInstances.reserveCapacity(Renderer.cellCount / 16)
+        shadowInstances.reserveCapacity(Renderer.maxUnitCount + Renderer.maxBuildingCount + 128)
         mapObstacleInstances.reserveCapacity(Renderer.cellCount / 32)
         terrainTileInstances.reserveCapacity(Renderer.cellCount)
-        buildingInstances.reserveCapacity(buildings.count)
+        minimapMarkers.reserveCapacity(resources.count + Renderer.maxBuildingCount + Renderer.maxUnitCount * 2 + 8)
+        for i in buildingInstancesByMesh.indices {
+            buildingInstancesByMesh[i].reserveCapacity(buildings.count / Renderer.buildingMeshCount + 8)
+        }
+        for i in resourceInstancesByStyle.indices {
+            resourceInstancesByStyle[i].reserveCapacity(resources.count / Renderer.resourceStyleCount + 8)
+        }
         for i in unitInstancesByKind.indices {
             unitInstancesByKind[i].reserveCapacity(Renderer.maxUnitCount / Renderer.unitTypeCount + 32)
         }
         healthBarVertices.reserveCapacity(Renderer.maxUnitCount * Renderer.healthBarVerticesPerUnit)
         carryIndicatorVertices.reserveCapacity(Renderer.maxUnitCount * Renderer.carryIndicatorVerticesPerUnit)
+        pathVertices.reserveCapacity(Renderer.maxPathPreviewUnits * Renderer.maxPathPreviewSteps * 2)
+        shotVertices.reserveCapacity(Renderer.maxUnitCount * 2)
         for i in unitGridBuckets.indices {
             unitGridBuckets[i].reserveCapacity(8)
+            friendlyUnitGridBuckets[i].reserveCapacity(8)
+            hostileUnitGridBuckets[i].reserveCapacity(8)
         }
         liveUnitIndices.reserveCapacity(Renderer.maxUnitCount)
         friendlyLiveUnitIndices.reserveCapacity(Renderer.maxUnitCount)
         hostileLiveUnitIndices.reserveCapacity(Renderer.maxUnitCount / 2)
         fogSourceCells.reserveCapacity(Renderer.maxUnitCount)
+        fogBuildingSourceCells.reserveCapacity(Renderer.maxBuildingCount)
         rebuildUnitGrid()
+        enemyAttackTimer = aiDifficulty.attackDelay
+        if let base = buildings.first(where: { !$0.enemy && $0.kind == 0 }) {
+            cameraCenter = base.position
+        }
+        updateTerrainBuffer()
+        updateFogBuffer()
+        updateMinimapTexture()
     }
 
     static func assetURL(name: String, extension ext: String, subdirectory: String) -> URL? {

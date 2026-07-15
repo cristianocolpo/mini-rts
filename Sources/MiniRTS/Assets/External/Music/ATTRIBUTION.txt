@@ -1,0 +1,14 @@
+Music from 0 A.D. (https://play0ad.com)
+License: CC-BY-SA 3.0 (https://creativecommons.org/licenses/by-sa/3.0/)
+
+Composers: Omri Lahav, Jeff Wilk, Shlomi Nogay, et al.
+Copyright: Wildfire Games (https://wildfiregames.com)
+
+Place .ogg music files in this directory.
+The MusicPlayer will play them in alphabetical order on loop.
+If no files are found, a procedural synth soundtrack is used as fallback.
+
+To extract music from 0 A.D.:
+  1. Install 0 A.D. (free from play0ad.com or Homebrew: brew install 0ad)
+  2. Navigate to the game's audio directory
+  3. Copy .ogg files from audio/music/ to this directory

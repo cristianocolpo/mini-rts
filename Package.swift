@@ -4,10 +4,60 @@ let package = Package(
     name: "MiniRTS",
     platforms: [.macOS(.v13)],
     targets: [
+        .target(
+            name: "CENet",
+            path: "Vendor/ENet",
+            exclude: [
+                "ChangeLog", "CMakeLists.txt", "Doxyfile", "DoxygenLayout.xml",
+                "LICENSE", "Makefile.am", "README", "configure.ac", "docs",
+                "enet.dsp", "enet_dll.cbp", "libenet.pc.in", "premake4.lua"
+            ],
+            sources: [
+                "callbacks.c", "compress.c", "host.c", "list.c", "packet.c",
+                "peer.c", "protocol.c", "unix.c", "win32.c"
+            ],
+            publicHeadersPath: "include",
+            linkerSettings: [
+                .linkedLibrary("winmm", .when(platforms: [.windows])),
+                .linkedLibrary("ws2_32", .when(platforms: [.windows]))
+            ]
+        ),
+        .target(
+            name: "MiniRTSCore",
+            dependencies: ["CENet"]
+        ),
+        .target(
+            name: "CWindowsFrontend",
+            path: "Sources/CWindowsFrontend",
+            publicHeadersPath: "include",
+            linkerSettings: [
+                .linkedLibrary("d3d11", .when(platforms: [.windows])),
+                .linkedLibrary("d3dcompiler", .when(platforms: [.windows])),
+                .linkedLibrary("dxgi", .when(platforms: [.windows])),
+                .linkedLibrary("user32", .when(platforms: [.windows]))
+            ]
+        ),
         .executableTarget(
             name: "MiniRTS",
+            dependencies: ["MiniRTSCore"],
             resources: [.process("Shaders.metal"), .process("Assets")],
-            linkerSettings: [.linkedFramework("Network"), .linkedFramework("AVFoundation"), .linkedLibrary("sqlite3")]
+            linkerSettings: [.linkedFramework("AVFoundation"), .linkedLibrary("sqlite3")]
+        ),
+        .executableTarget(
+            name: "MiniRTSWindows",
+            dependencies: ["MiniRTSCore", "CWindowsFrontend"],
+            path: "Sources/MiniRTSWindows"
+        ),
+        .executableTarget(
+            name: "ProtocolTests",
+            dependencies: ["MiniRTSCore"],
+            path: "Tests/MiniRTSCoreTests"
+        ),
+        .executableTarget(
+            name: "RunTests",
+            path: "Tests/MiniRTSTests",
+            sources: ["TestConversion.swift"]
         )
-    ]
+    ],
+    cxxLanguageStandard: .cxx14
 )

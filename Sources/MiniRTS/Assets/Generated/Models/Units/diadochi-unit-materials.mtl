@@ -1,0 +1,159 @@
+# Project-owned Diadochi unit materials; shared 4x4 atlas.
+newmtl diadochi_unit_linen
+Ka 0.080 0.080 0.080
+Kd 0.800 0.800 0.800
+Pr 0.780
+Pm 0.000
+# teamMask 0
+map_Kd ../../Textures/diadochi-unit-material-atlas-v2.png
+map_Bump ../../Textures/diadochi-unit-normal-atlas-v2.png
+map_Pr ../../Textures/diadochi-unit-orm-atlas-v2.png
+newmtl diadochi_unit_red_cloth
+Ka 0.080 0.080 0.080
+Kd 0.800 0.800 0.800
+Pr 0.780
+Pm 0.000
+# teamMask 0
+map_Kd ../../Textures/diadochi-unit-material-atlas-v2.png
+map_Bump ../../Textures/diadochi-unit-normal-atlas-v2.png
+map_Pr ../../Textures/diadochi-unit-orm-atlas-v2.png
+
+newmtl diadochi_unit_blue_team_cloth
+Ka 0.080 0.080 0.080
+Kd 0.800 0.800 0.800
+Pr 0.780
+Pm 0.000
+# teamMask 1
+map_Kd ../../Textures/diadochi-unit-material-atlas-v2.png
+map_Bump ../../Textures/diadochi-unit-normal-atlas-v2.png
+map_Pr ../../Textures/diadochi-unit-orm-atlas-v2.png
+
+newmtl diadochi_unit_skin
+Ka 0.080 0.080 0.080
+Kd 0.800 0.800 0.800
+Pr 0.780
+Pm 0.000
+# teamMask 0
+map_Kd ../../Textures/diadochi-unit-material-atlas-v2.png
+map_Bump ../../Textures/diadochi-unit-normal-atlas-v2.png
+map_Pr ../../Textures/diadochi-unit-orm-atlas-v2.png
+
+newmtl diadochi_unit_bronze
+Ka 0.080 0.080 0.080
+Kd 0.800 0.800 0.800
+Pr 0.350
+Pm 0.900
+# teamMask 0
+map_Kd ../../Textures/diadochi-unit-material-atlas-v2.png
+map_Bump ../../Textures/diadochi-unit-normal-atlas-v2.png
+map_Pr ../../Textures/diadochi-unit-orm-atlas-v2.png
+
+newmtl diadochi_unit_leather
+Ka 0.080 0.080 0.080
+Kd 0.800 0.800 0.800
+Pr 0.780
+Pm 0.000
+# teamMask 0
+map_Kd ../../Textures/diadochi-unit-material-atlas-v2.png
+map_Bump ../../Textures/diadochi-unit-normal-atlas-v2.png
+map_Pr ../../Textures/diadochi-unit-orm-atlas-v2.png
+
+newmtl diadochi_unit_dark_leather
+Ka 0.080 0.080 0.080
+Kd 0.800 0.800 0.800
+Pr 0.780
+Pm 0.000
+# teamMask 0
+map_Kd ../../Textures/diadochi-unit-material-atlas-v2.png
+map_Bump ../../Textures/diadochi-unit-normal-atlas-v2.png
+map_Pr ../../Textures/diadochi-unit-orm-atlas-v2.png
+
+newmtl diadochi_unit_wood
+Ka 0.080 0.080 0.080
+Kd 0.800 0.800 0.800
+Pr 0.780
+Pm 0.000
+# teamMask 0
+map_Kd ../../Textures/diadochi-unit-material-atlas-v2.png
+map_Bump ../../Textures/diadochi-unit-normal-atlas-v2.png
+map_Pr ../../Textures/diadochi-unit-orm-atlas-v2.png
+
+newmtl diadochi_unit_iron
+Ka 0.080 0.080 0.080
+Kd 0.800 0.800 0.800
+Pr 0.350
+Pm 0.900
+# teamMask 0
+map_Kd ../../Textures/diadochi-unit-material-atlas-v2.png
+map_Bump ../../Textures/diadochi-unit-normal-atlas-v2.png
+map_Pr ../../Textures/diadochi-unit-orm-atlas-v2.png
+
+newmtl diadochi_unit_rope
+Ka 0.080 0.080 0.080
+Kd 0.800 0.800 0.800
+Pr 0.780
+Pm 0.000
+# teamMask 0
+map_Kd ../../Textures/diadochi-unit-material-atlas-v2.png
+map_Bump ../../Textures/diadochi-unit-normal-atlas-v2.png
+map_Pr ../../Textures/diadochi-unit-orm-atlas-v2.png
+
+newmtl diadochi_unit_horse_black
+Ka 0.080 0.080 0.080
+Kd 0.800 0.800 0.800
+Pr 0.780
+Pm 0.000
+# teamMask 0
+map_Kd ../../Textures/diadochi-unit-material-atlas-v2.png
+map_Bump ../../Textures/diadochi-unit-normal-atlas-v2.png
+map_Pr ../../Textures/diadochi-unit-orm-atlas-v2.png
+
+newmtl diadochi_unit_horse_white
+Ka 0.080 0.080 0.080
+Kd 0.800 0.800 0.800
+Pr 0.780
+Pm 0.000
+# teamMask 0
+map_Kd ../../Textures/diadochi-unit-material-atlas-v2.png
+map_Bump ../../Textures/diadochi-unit-normal-atlas-v2.png
+map_Pr ../../Textures/diadochi-unit-orm-atlas-v2.png
+
+newmtl diadochi_unit_hair
+Ka 0.080 0.080 0.080
+Kd 0.800 0.800 0.800
+Pr 0.780
+Pm 0.000
+# teamMask 0
+map_Kd ../../Textures/diadochi-unit-material-atlas-v2.png
+map_Bump ../../Textures/diadochi-unit-normal-atlas-v2.png
+map_Pr ../../Textures/diadochi-unit-orm-atlas-v2.png
+
+newmtl diadochi_unit_gold_trim
+Ka 0.080 0.080 0.080
+Kd 0.800 0.800 0.800
+Pr 0.350
+Pm 0.900
+# teamMask 0
+map_Kd ../../Textures/diadochi-unit-material-atlas-v2.png
+map_Bump ../../Textures/diadochi-unit-normal-atlas-v2.png
+map_Pr ../../Textures/diadochi-unit-orm-atlas-v2.png
+
+newmtl diadochi_unit_dirt
+Ka 0.080 0.080 0.080
+Kd 0.800 0.800 0.800
+Pr 0.780
+Pm 0.000
+# teamMask 0
+map_Kd ../../Textures/diadochi-unit-material-atlas-v2.png
+map_Bump ../../Textures/diadochi-unit-normal-atlas-v2.png
+map_Pr ../../Textures/diadochi-unit-orm-atlas-v2.png
+
+newmtl diadochi_unit_greenery
+Ka 0.080 0.080 0.080
+Kd 0.800 0.800 0.800
+Pr 0.780
+Pm 0.000
+# teamMask 0
+map_Kd ../../Textures/diadochi-unit-material-atlas-v2.png
+map_Bump ../../Textures/diadochi-unit-normal-atlas-v2.png
+map_Pr ../../Textures/diadochi-unit-orm-atlas-v2.png

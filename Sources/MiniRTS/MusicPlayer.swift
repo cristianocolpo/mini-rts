@@ -8,10 +8,15 @@ final class MusicPlayer {
     private let defaultsKey = "musicVolume"
     private let sampleRate: Double = 44_100
     private let engine = AVAudioEngine()
-    private let player = AVAudioPlayerNode()
+    private let synthPlayer = AVAudioPlayerNode()
     private let format: AVAudioFormat
     private var loopBuffer: AVAudioPCMBuffer?
+    private var playlist: [URL] = []
+    private var playlistIndex = -1
+    private var audioPlayer: AVAudioPlayer?
     private(set) var volume: Float
+    private(set) var hasPlaylist = false
+    private(set) var currentTrackName = "Procedurale"
 
     private init() {
         format = AVAudioFormat(standardFormatWithSampleRate: sampleRate, channels: 2)!
@@ -20,32 +25,94 @@ final class MusicPlayer {
         } else {
             volume = 0.36
         }
-        engine.attach(player)
-        engine.connect(player, to: engine.mainMixerNode, format: format)
-        player.volume = volume
-        loopBuffer = makeLoopBuffer()
+        engine.attach(synthPlayer)
+        engine.connect(synthPlayer, to: engine.mainMixerNode, format: format)
+        synthPlayer.volume = volume
+        scanMusicDirectory()
+        hasPlaylist = !playlist.isEmpty
+        if playlist.isEmpty {
+            loopBuffer = makeLoopBuffer()
+        }
+    }
+
+    func skipToNext() {
+        guard hasPlaylist, playlistIndex >= 0 else { return }
+        playlistIndex = (playlistIndex + 1) % playlist.count
+        playCurrentTrack()
+    }
+
+    func skipToPrevious() {
+        guard hasPlaylist, playlistIndex >= 0 else { return }
+        playlistIndex = (playlistIndex - 2 + playlist.count) % playlist.count
+        if playlistIndex < 0 { playlistIndex += playlist.count }
+        playCurrentTrack()
     }
 
     func start() {
-        guard let loopBuffer else { return }
-        do {
-            if !engine.isRunning {
-                engine.prepare()
-                try engine.start()
-            }
-            if !player.isPlaying {
-                player.scheduleBuffer(loopBuffer, at: nil, options: .loops)
-                player.play()
-            }
-        } catch {
-            print("Music disabled: \(error)")
+        if hasPlaylist {
+            playlistIndex = 0
+            playCurrentTrack()
+        } else if let loopBuffer {
+            startSynth(loopBuffer)
         }
     }
 
     func setVolume(_ newVolume: Float) {
         volume = Swift.max(0, Swift.min(1, newVolume))
-        player.volume = volume
+        audioPlayer?.volume = volume
+        synthPlayer.volume = volume
         UserDefaults.standard.set(Double(volume), forKey: defaultsKey)
+    }
+
+    private func playCurrentTrack() {
+        guard playlist.indices.contains(playlistIndex) else { return }
+        let url = playlist[playlistIndex]
+        currentTrackName = url.deletingPathExtension().lastPathComponent.replacingOccurrences(of: "_", with: " ")
+        audioPlayer?.stop()
+        audioPlayer = try? AVAudioPlayer(contentsOf: url)
+        audioPlayer?.volume = volume
+        audioPlayer?.numberOfLoops = 0
+        audioPlayer?.delegate = MusicPlayerDelegate.shared
+        audioPlayer?.play()
+    }
+
+    private func scanMusicDirectory() {
+        let candidateURLs: [URL?] = [
+            Bundle.module.url(forResource: "Music", withExtension: nil, subdirectory: "Assets/External"),
+            Bundle.module.resourceURL?.appendingPathComponent("Assets/External/Music"),
+            URL(fileURLWithPath: "Sources/MiniRTS/Assets/External/Music")
+        ]
+        for candidate in candidateURLs {
+            guard let url = candidate,
+                  let contents = try? FileManager.default.contentsOfDirectory(at: url, includingPropertiesForKeys: nil) else { continue }
+            let files = contents.filter { ["ogg", "mp3", "wav", "aac", "m4a"].contains($0.pathExtension.lowercased()) }
+            if !files.isEmpty {
+                playlist = files.sorted { $0.lastPathComponent < $1.lastPathComponent }
+                MusicPlayerDelegate.shared.player = self
+                return
+            }
+        }
+    }
+
+    fileprivate func onTrackFinished() {
+        guard hasPlaylist else { return }
+        playlistIndex = (playlistIndex + 1) % playlist.count
+        playCurrentTrack()
+    }
+
+    private func startSynth(_ buffer: AVAudioPCMBuffer) {
+        do {
+            if !engine.isRunning {
+                engine.prepare()
+                try engine.start()
+            }
+            if !synthPlayer.isPlaying {
+                synthPlayer.scheduleBuffer(buffer, at: nil, options: .loops)
+                synthPlayer.play()
+            }
+        } catch {
+            print("Music disabled: \(error)")
+        }
     }
 
     private func makeLoopBuffer() -> AVAudioPCMBuffer? {
@@ -93,31 +160,25 @@ final class MusicPlayer {
             (28, 4, 1.2, 0.14, 0.22), (29.5, 1, 0.8, 0.11, -0.18), (30.5, 0, 1.3, 0.16, 0.12)
         ]
         for note in notes {
-            addPluckedString(
-                left: left,
-                right: right,
-                frequency: frequency(semitone: note.semitone + 12),
-                startBeat: note.beat,
-                beats: note.length,
-                gain: note.gain,
-                pan: note.pan,
-                bpm: bpm
-            )
+            addPluckedString(left: left, right: right, frequency: frequency(semitone: note.semitone + 12),
+                             startBeat: note.beat, beats: note.length, gain: note.gain, pan: note.pan, bpm: bpm)
         }
-
         for beat in stride(from: 0.0, to: 32.0, by: 8.0) {
-            addAulosTone(left: left, right: right, frequency: frequency(semitone: beat == 16 ? 5 : 0), startBeat: beat, beats: 7.5, gain: 0.045, bpm: bpm)
+            addAulosTone(left: left, right: right, frequency: frequency(semitone: beat == 16 ? 5 : 0),
+                         startBeat: beat, beats: 7.5, gain: 0.045, bpm: bpm)
         }
     }
 
     private func addBassPulse(left: UnsafeMutablePointer<Float>, right: UnsafeMutablePointer<Float>, bpm: Double) {
         let pattern: [(Double, Int)] = [(0, -12), (4, -5), (8, -12), (12, -7), (16, -12), (20, -5), (24, -4), (28, -12)]
         for note in pattern {
-            addPluckedString(left: left, right: right, frequency: frequency(semitone: note.1), startBeat: note.0, beats: 3.4, gain: 0.11, pan: 0, bpm: bpm)
+            addPluckedString(left: left, right: right, frequency: frequency(semitone: note.1),
+                             startBeat: note.0, beats: 3.4, gain: 0.11, pan: 0, bpm: bpm)
         }
     }
 
-    private func addPluckedString(left: UnsafeMutablePointer<Float>, right: UnsafeMutablePointer<Float>, frequency: Double, startBeat: Double, beats: Double, gain: Float, pan: Float, bpm: Double) {
+    private func addPluckedString(left: UnsafeMutablePointer<Float>, right: UnsafeMutablePointer<Float>,
+                                   frequency: Double, startBeat: Double, beats: Double, gain: Float, pan: Float, bpm: Double) {
         let beat = 60 / bpm
         let start = Int(startBeat * beat * sampleRate)
         let frames = Int((beats * beat + 1.2) * sampleRate)
@@ -137,7 +198,8 @@ final class MusicPlayer {
         }
     }
 
-    private func addAulosTone(left: UnsafeMutablePointer<Float>, right: UnsafeMutablePointer<Float>, frequency: Double, startBeat: Double, beats: Double, gain: Float, bpm: Double) {
+    private func addAulosTone(left: UnsafeMutablePointer<Float>, right: UnsafeMutablePointer<Float>,
+                               frequency: Double, startBeat: Double, beats: Double, gain: Float, bpm: Double) {
         let beat = 60 / bpm
         let start = Int(startBeat * beat * sampleRate)
         let frames = Int(beats * beat * sampleRate)
@@ -184,5 +246,14 @@ final class MusicPlayer {
 
     private func frequency(semitone: Int) -> Double {
         146.83 * pow(2, Double(semitone) / 12)
+    }
+}
+
+private final class MusicPlayerDelegate: NSObject, AVAudioPlayerDelegate {
+    static let shared = MusicPlayerDelegate()
+    weak var player: MusicPlayer?
+
+    func audioPlayerDidFinishPlaying(_ player: AVAudioPlayer, successfully flag: Bool) {
+        self.player?.onTrackFinished()
     }
 }
