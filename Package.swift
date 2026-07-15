@@ -17,6 +17,9 @@ let package = Package(
                 "peer.c", "protocol.c", "unix.c", "win32.c"
             ],
             publicHeadersPath: "include",
+            cSettings: [
+                .define("_WINSOCK_DEPRECATED_NO_WARNINGS", .when(platforms: [.windows]))
+            ],
             linkerSettings: [
                 .linkedLibrary("winmm", .when(platforms: [.windows])),
                 .linkedLibrary("ws2_32", .when(platforms: [.windows]))
