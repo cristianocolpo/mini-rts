@@ -1,5 +1,6 @@
 import AppKit
 import MetalKit
+import MiniRTSCore
 import simd
 
 struct MinimapMarker {
@@ -630,18 +631,22 @@ final class Renderer: NSObject, MTKViewDelegate {
         let resourceMeshes = Renderer.makeResourceMeshes()
         precondition(resourceMeshes.count == Renderer.resourceStyleCount, "Every resource style needs one runtime mesh")
         let obstacleCube = Renderer.makeObstacleCube()
-        let buildings = Renderer.makeBuildings()
-        let buildingCells = Renderer.makeBuildingCells(buildings)
-        let resources = Renderer.makeResourceNodes()
-        let resourceCells = Renderer.makeResourceCells(resources)
-        let obstacles = Renderer.makeObstacleCells()
-        let terrain = Renderer.makeTerrain()
+        let world = GameWorldBuilder.makeWorld(initialUnitCount: Renderer.unitCount)
+        let buildings = world.buildings
+        let buildingCells = world.buildingCells
+        let resources = world.resources
+        let resourceCells = world.resourceCells
+        let obstacles = world.obstacleCells
+        let terrain = (
+            heights: world.terrainHeights,
+            water: world.terrainWater,
+            obstacles: world.terrainObstacles
+        )
         for resource in resources where resource.style == Renderer.resourceFishShoal {
             precondition(terrain.water[Renderer.cellFor(resource.position)], "Fish shoals must start in water")
         }
-        let terrainBlocked = Renderer.makeTerrainBlockedCells(heights: terrain.heights, water: terrain.water, obstacles: terrain.obstacles)
-        let blockedCells = Set(obstacles + buildingCells + resourceCells + terrainBlocked)
-        let units = Renderer.makeUnits(blocked: blockedCells)
+        let blockedCells = world.blockedCells
+        let units = world.units
         let zeroOffset = [Instance(offset: SIMD4<Float>(0, 0, 0, 0), tint: SIMD4<Float>(1, 1, 1, 1))]
         let obstacleOffsets = obstacles.isEmpty ? zeroOffset : obstacles.map { cell -> Instance in
             let center = Renderer.cellCenter(cell)

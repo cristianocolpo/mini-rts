@@ -1,4 +1,5 @@
 import Foundation
+import MiniRTSCore
 import QuartzCore
 import SQLite3
 import simd
@@ -89,133 +90,14 @@ struct Instance {
     var offset: SIMD4<Float>
     var tint: SIMD4<Float>
 }
-struct Unit {
-    var position = SIMD3<Float>(0, 0, 0)
-    var path: [SIMD3<Float>] = []
-    var kind = 0
-    var selected = false
-    var health: Float = 1
-    var enemy = false
-    var faction = Renderer.playerFaction
-    var goal = -1
-    var order = 0
-    var lastCell = -1
-    var waitFrames = 0
-    var cooldown: Float = 0
-    var attackMove = false
-    var attackTarget = -1
-    var holdPosition = false
-    var patrolStart = -1
-    var patrolEnd = -1
-    var resourceTarget = -1
-    var carrying = 0
-    var carryingKind = -1
-    var harvestTimer: Float = 0
-    var returningResource = false
-    var garrisonedIn = -1
-    var garrisonTarget = -1
-    var constructionTarget = -1
-    var workBuilding = -1
-    var facing: Float = 0
-    var workAnimation: Int = UnitWorkAnimation.none.rawValue
-}
-struct Building {
-    var position = SIMD3<Float>(0, 0, 0)
-    var kind = 0
-    var level = 1
-    var selected = false
-    var health: Float = 1
-    var enemy = false
-    var faction = Renderer.playerFaction
-    var cooldown: Float = 0
-    var garrison: [Int] = []
-    var productionQueue: [Int] = []
-    var productionTimer: Float = 0
-    var constructionProgress: Float = 1
-    var rotationY: Float = 0
-    var constructionGroup = -1
-}
-struct ResourceNode {
-    var position = SIMD3<Float>(0, 0, 0)
-    var amount = 0
-    var kind = 0
-    var style = 0
-}
-struct FactionProfile {
-    var name: String
-    var subtitle: String
-    var summary: String
-    var unitNames: [String]
-    var banner: SIMD4<Float>
-    var darkBanner: SIMD4<Float>
-}
-
-enum DiplomaticStatus: Int, CaseIterable {
-    case allied = 0
-    case neutral = 1
-    case hostile = 2
-
-    var label: String {
-        switch self {
-        case .allied: return "Alleato"
-        case .neutral: return "Neutrale"
-        case .hostile: return "Ostile"
-        }
-    }
-    var canAttack: Bool { self == .hostile }
-    var canTrade: Bool { self == .allied }
-}
-
-enum AIDifficulty: Int, CaseIterable {
-    case facile = 0
-    case medio = 1
-    case difficile = 2
-    case moltoDifficile = 3
-
-    var label: String {
-        switch self {
-        case .facile: return "Facile"
-        case .medio: return "Medio"
-        case .difficile: return "Difficile"
-        case .moltoDifficile: return "Molto difficile"
-        }
-    }
-
-    var thinkInterval: Float {
-        [3.0, 2.0, 1.35, 0.9][rawValue]
-    }
-    var startingResourcesMultiplier: Float {
-        [0.7, 1.0, 1.3, 1.8][rawValue]
-    }
-    var buildTimerMultiplier: Float {
-        [1.5, 1.0, 0.7, 0.5][rawValue]
-    }
-    var attackDistanceThreshold: Float {
-        [30, 50, 80, 120][rawValue]
-    }
-    var minMilitaryForAttack: Int {
-        [10, 6, 3, 1][rawValue]
-    }
-    var incomeMultiplier: Float {
-        [0.8, 1.0, 1.2, 1.5][rawValue]
-    }
-    var attackDelay: Float {
-        [60, 30, 15, 5][rawValue]
-    }
-    var learningRate: Float {
-        [0.015, 0.025, 0.035, 0.05][rawValue]
-    }
-    var startingPopulationCap: Int {
-        [50, 80, 110, 150][rawValue]
-    }
-}
-
-struct FlowSignature: Equatable {
-    var goalCount: Int
-    var goalHash: Int
-    var blockedCount: Int
-    var blockedHash: Int
-}
+typealias Unit = GameUnit
+typealias Building = GameBuilding
+typealias ResourceNode = GameResourceNode
+typealias FactionProfile = GameFactionProfile
+typealias DiplomaticStatus = GameDiplomaticStatus
+typealias AIDifficulty = GameAIDifficulty
+typealias FlowSignature = GameFlowSignature
+typealias UnitWorkAnimation = GameUnitWorkAnimation
 
 final class FPSStats {
     var lastTime = CACurrentMediaTime()

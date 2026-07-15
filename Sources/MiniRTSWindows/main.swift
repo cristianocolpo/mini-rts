@@ -2,55 +2,88 @@ import CWindowsFrontend
 import Foundation
 import MiniRTSCore
 
+enum LaunchMode {
+    case singlePlayer
+    case host
+    case join(String)
+}
+
 struct LaunchOptions {
-    var host: String
+    var mode: LaunchMode
     var port: UInt16
 
     static func parse(_ arguments: [String]) -> LaunchOptions? {
-        var host: String?
+        var mode: LaunchMode = .singlePlayer
+        var modeWasProvided = false
         var port: UInt16 = 7777
         var index = 1
         while index < arguments.count {
             switch arguments[index] {
+            case "--single-player":
+                guard !modeWasProvided else { return nil }
+                mode = .singlePlayer
+                modeWasProvided = true
+                index += 1
+            case "--host":
+                guard !modeWasProvided else { return nil }
+                mode = .host
+                modeWasProvided = true
+                index += 1
             case "--join":
-                guard index + 1 < arguments.count else { return nil }
-                host = arguments[index + 1]
+                guard !modeWasProvided, index + 1 < arguments.count,
+                      !arguments[index + 1].isEmpty else { return nil }
+                mode = .join(arguments[index + 1])
+                modeWasProvided = true
                 index += 2
             case "--port":
                 guard index + 1 < arguments.count,
-                      let parsed = UInt16(arguments[index + 1]) else { return nil }
+                      let parsed = UInt16(arguments[index + 1]), parsed > 0 else { return nil }
                 port = parsed
                 index += 2
             default:
                 return nil
             }
         }
-        guard let host, !host.isEmpty else { return nil }
-        return LaunchOptions(host: host, port: port)
+        return LaunchOptions(mode: mode, port: port)
     }
 }
 
-final class WindowsOnlineClient {
+final class WindowsGameClient {
     let frontend: OpaquePointer
-    let session: MultiplayerSession
+    let audio: OpaquePointer?
     let options: LaunchOptions
+    let session: MultiplayerSession?
+    let simulation: GameSimulation?
     var snapshot: MultiplayerSnapshot?
     var selectedUnits: [Int] = []
     var selectedBuilding: Int?
     var pendingBuildKind: Int?
     var matchEndReason: String?
     var lastTitleUpdate: TimeInterval = 0
+    var lastSimulationUpdate = Date.timeIntervalSinceReferenceDate
+    var snapshotSendAccumulator: TimeInterval = 0
+    var finalStateWasSent = false
 
-    init(frontend: OpaquePointer, session: MultiplayerSession, options: LaunchOptions) {
+    init(
+        frontend: OpaquePointer,
+        audio: OpaquePointer?,
+        options: LaunchOptions,
+        session: MultiplayerSession?,
+        simulation: GameSimulation?
+    ) {
         self.frontend = frontend
-        self.session = session
+        self.audio = audio
         self.options = options
+        self.session = session
+        self.simulation = simulation
+        snapshot = simulation?.makeSnapshot()
     }
 
     func run() {
         var input = MRTSFrontendInput()
         while mrts_frontend_poll(frontend, &input) != 0 {
-            applyLatestSnapshot()
+            mrts_windows_audio_update(audio)
+            updateGameState()
             handleInput(input)
             publishScene()
             refreshTitleIfNeeded()
@@ -58,8 +91,43 @@ final class WindowsOnlineClient {
         }
     }
 
+    func updateGameState() {
+        guard let simulation else {
+            applyLatestSnapshot()
+            return
+        }
+        for command in session?.drainCommands() ?? [] {
+            simulation.apply(command)
+        }
+        let now = Date.timeIntervalSinceReferenceDate
+        let dt = max(0, min(0.25, now - lastSimulationUpdate))
+        lastSimulationUpdate = now
+        if dt > 0 {
+            simulation.step(dt: Float(dt))
+            snapshotSendAccumulator += dt
+        }
+        snapshot = simulation.makeSnapshot()
+        updateAuthoritativeMatchState(simulation)
+        if session?.role == .host, snapshotSendAccumulator >= 0.10,
+           let snapshot {
+            snapshotSendAccumulator.formTruncatingRemainder(dividingBy: 0.10)
+            session?.sendSnapshot(snapshot)
+        }
+    }
+
+    func updateAuthoritativeMatchState(_ simulation: GameSimulation) {
+        guard case let .finished(reason) = simulation.match else { return }
+        matchEndReason = reason
+        selectedUnits.removeAll()
+        selectedBuilding = nil
+        pendingBuildKind = nil
+        guard session?.role == .host, !finalStateWasSent, let snapshot else { return }
+        finalStateWasSent = true
+        session?.sendFinalState(snapshot, reason: reason)
+    }
+
     func applyLatestSnapshot() {
-        if let latest = session.drainSnapshots().last {
+        if let latest = session?.drainSnapshots().last {
             snapshot = latest
             selectedUnits.removeAll { index in
                 !latest.units.indices.contains(index) || !isFriendly(latest.units[index])
@@ -70,7 +138,7 @@ final class WindowsOnlineClient {
                 self.selectedBuilding = nil
             }
         }
-        if let matchEnd = session.drainMatchEnds().last {
+        if let matchEnd = session?.drainMatchEnds().last {
             matchEndReason = matchEnd.reason
             selectedUnits.removeAll()
             selectedBuilding = nil
@@ -93,7 +161,15 @@ final class WindowsOnlineClient {
 
     func sendUnitOrder(_ kind: String) {
         guard !selectedUnits.isEmpty else { return }
-        session.sendCommand(MultiplayerCommand(kind: kind, units: selectedUnits))
+        submit(MultiplayerCommand(kind: kind, units: selectedUnits))
+    }
+
+    func submit(_ command: MultiplayerCommand) {
+        if let simulation {
+            simulation.apply(command)
+        } else {
+            session?.sendCommand(command)
+        }
     }
 
     func selectObject(atX x: Float, z: Float, toggle: Bool) {
@@ -148,7 +224,7 @@ final class WindowsOnlineClient {
         if let pendingBuildKind, selectedUnits.contains(where: {
             snapshot.units.indices.contains($0) && snapshot.units[$0].kind == 0
         }) {
-            session.sendCommand(MultiplayerCommand(
+            submit(MultiplayerCommand(
                 kind: "build", units: selectedUnits, x: x, z: z,
                 unitKind: pendingBuildKind
             ))
@@ -156,19 +232,19 @@ final class WindowsOnlineClient {
             return
         }
         if let target = hitUnit(in: snapshot, atX: x, z: z, hostile: true) {
-            session.sendCommand(MultiplayerCommand(kind: "attackUnit", units: selectedUnits, target: target))
+            submit(MultiplayerCommand(kind: "attackUnit", units: selectedUnits, target: target))
             return
         }
         if selectedUnits.contains(where: { snapshot.units.indices.contains($0) && snapshot.units[$0].kind == 0 }),
            let target = hitResource(in: snapshot, atX: x, z: z) {
-            session.sendCommand(MultiplayerCommand(kind: "gather", units: selectedUnits, target: target))
+            submit(MultiplayerCommand(kind: "gather", units: selectedUnits, target: target))
             return
         }
         if let building = hitFriendlyBuilding(in: snapshot, atX: x, z: z) {
-            session.sendCommand(MultiplayerCommand(kind: "garrison", units: selectedUnits, building: building))
+            submit(MultiplayerCommand(kind: "garrison", units: selectedUnits, building: building))
             return
         }
-        session.sendCommand(MultiplayerCommand(
+        submit(MultiplayerCommand(
             kind: attackMove ? "attackMove" : "move",
             units: selectedUnits,
             x: x,
@@ -191,7 +267,7 @@ final class WindowsOnlineClient {
 
     func sendBuildingOrder(_ kind: String, unitKind: Int = -1) {
         guard let selectedBuilding else { return }
-        session.sendCommand(MultiplayerCommand(
+        submit(MultiplayerCommand(
             kind: kind, unitKind: unitKind, building: selectedBuilding
         ))
     }
@@ -260,8 +336,21 @@ final class WindowsOnlineClient {
         let cap = snapshot?.populationCap ?? 0
         let build = pendingBuildKind.map { " · costruzione F\($0 + 1) pronta" } ?? ""
         let result = matchEndReason.map { $0 == "enemy_annihilated" ? " · VITTORIA" : " · PARTITA CONCLUSA" } ?? ""
-        let title = "Diadochi RTS · \(options.host):\(options.port) · \(session.statusText)\(result) · frame \(frame) · \(unitCount) unità · risorse \(stock) · pop \(population)/\(cap)\(build) · RMB azione"
+        let title = "Diadochi RTS · \(modeTitle)\(result) · frame \(frame) · \(unitCount) unità · risorse \(stock) · pop \(population)/\(cap)\(build) · RMB azione"
         title.withCString { mrts_frontend_set_title(frontend, $0) }
+    }
+
+    var modeTitle: String {
+        switch options.mode {
+        case .singlePlayer:
+            return "Giocatore singolo"
+        case .host:
+            let status = session?.statusText ?? "host non disponibile"
+            return "Host :\(options.port) · \(status)"
+        case let .join(host):
+            let status = session?.statusText ?? "client non disponibile"
+            return "\(host):\(options.port) · \(status)"
+        }
     }
 
     func isFriendly(_ unit: MultiplayerUnitState) -> Bool {
@@ -368,31 +457,64 @@ func resourceVisual(_ resource: MultiplayerResourceState) -> MRTSResourceVisual 
 }
 
 func printUsage() {
-    print("Uso: MiniRTSWindows --join HOST [--port 7777]")
+    print("Uso:")
+    print("  MiniRTSWindows [--single-player]")
+    print("  MiniRTSWindows --host [--port 7777]")
+    print("  MiniRTSWindows --join HOST [--port 7777]")
     print("Mouse: selezione e ordini · F1-F11: costruisci · 1-4: produci · U/C/E: edificio")
     print("S: stop · H: mantieni posizione · ESC: esci")
 }
 
-func runWindowsClient() {
+func runWindowsGame() {
     guard let options = LaunchOptions.parse(CommandLine.arguments) else {
         printUsage()
         return
     }
-    guard let session = MultiplayerSession.client(host: options.host, port: options.port) else {
-        print("Impossibile inizializzare il client per \(options.host):\(options.port).")
-        return
+
+    let session: MultiplayerSession?
+    let simulation: GameSimulation?
+    let initialTitle: String
+    switch options.mode {
+    case .singlePlayer:
+        session = nil
+        simulation = GameSimulation()
+        initialTitle = "Diadochi RTS · Giocatore singolo"
+    case .host:
+        guard let host = MultiplayerSession.host(port: options.port) else {
+            print("Impossibile ospitare la partita sulla porta \(options.port).")
+            return
+        }
+        session = host
+        simulation = GameSimulation()
+        initialTitle = "Diadochi RTS · Host sulla porta \(options.port)"
+    case let .join(host):
+        guard let client = MultiplayerSession.client(host: host, port: options.port) else {
+            print("Impossibile inizializzare il client per \(host):\(options.port).")
+            return
+        }
+        session = client
+        simulation = nil
+        initialTitle = "Diadochi RTS · connessione a \(host):\(options.port)"
     }
-    let initialTitle = "Diadochi RTS · connessione a \(options.host):\(options.port)"
+
     guard let frontend = initialTitle.withCString({ mrts_frontend_create(1280, 800, $0) }) else {
-        session.stop()
+        session?.stop()
         print("Frontend Windows non disponibile su questa piattaforma.")
         return
     }
+    let audio = mrts_windows_audio_create()
     defer {
-        session.stop()
+        mrts_windows_audio_destroy(audio)
+        session?.stop()
         mrts_frontend_destroy(frontend)
     }
-    WindowsOnlineClient(frontend: frontend, session: session, options: options).run()
+    WindowsGameClient(
+        frontend: frontend,
+        audio: audio,
+        options: options,
+        session: session,
+        simulation: simulation
+    ).run()
 }
 
-runWindowsClient()
+runWindowsGame()

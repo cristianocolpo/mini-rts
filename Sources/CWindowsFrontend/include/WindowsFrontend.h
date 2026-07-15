@@ -2,6 +2,7 @@
 #define MINI_RTS_WINDOWS_FRONTEND_H
 
 #include <stdint.h>
+#include "WindowsAudio.h"
 
 #ifdef __cplusplus
 extern "C" {

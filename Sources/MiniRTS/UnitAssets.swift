@@ -51,16 +51,6 @@ struct UnitInstance {
     var animation: SIMD4<Float>
 }
 
-enum UnitWorkAnimation: Int {
-    case none = 0
-    case construction
-    case berries
-    case mine
-    case farm
-    case livestock
-    case woodcut
-}
-
 private let unitModelAssetNames = [
     "worker", "falangita", "ossibeles", "hipparchos"
 ]

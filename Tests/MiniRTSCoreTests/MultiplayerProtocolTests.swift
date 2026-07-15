@@ -310,6 +310,135 @@ func testMaximumSnapshotFitsPayload() {
     }
 }
 
+func testSharedWorldIsDeterministic() {
+    let first = GameWorldBuilder.makeWorld(initialUnitCount: 5)
+    let second = GameWorldBuilder.makeWorld(initialUnitCount: 5)
+
+    eq(first.terrainHeights, second.terrainHeights, "deterministic terrain heights")
+    eq(first.terrainWater, second.terrainWater, "deterministic terrain water")
+    eq(first.terrainObstacles, second.terrainObstacles, "deterministic terrain obstacles")
+    eq(first.blockedCells, second.blockedCells, "deterministic blocked cells")
+    eq(first.terrainHeights.count, GameRules.cellCount, "shared terrain cell count")
+    eq(first.buildings.count, 3, "shared initial building count")
+    eq(first.resources.count, 11, "shared resource node count")
+    eq(first.units.filter { $0.faction == GameRules.playerFaction }.count, 5, "shared player unit count")
+    eq(first.units.filter(\.enemy).count, GameRules.enemyCount, "shared enemy unit count")
+    check("shared units start outside blocked cells", first.units.allSatisfy {
+        !first.blockedCells.contains(GameWorldBuilder.cell(for: $0.position))
+    })
+}
+
+func testSharedBFSFlowAvoidsBlockedCells() {
+    let gridSize = 5
+    let start = GamePathing.index(x: 0, z: 2, gridSize: gridSize)
+    let goal = GamePathing.index(x: 4, z: 2, gridSize: gridSize)
+    let wall = Set((0..<4).map { GamePathing.index(x: 2, z: $0, gridSize: gridSize) })
+    let flow = GamePathing.makeFlow(goals: [goal], blocked: wall, gridSize: gridSize)
+    var current = start
+    var visited: Set<Int> = [current]
+
+    while current != goal, let next = GamePathing.nextFlowCell(
+        from: current,
+        goal: goal,
+        flow: flow,
+        blocked: wall,
+        reserved: [],
+        gridSize: gridSize
+    ) {
+        check("BFS avoids blocked cell", !wall.contains(next))
+        check("BFS does not loop", visited.insert(next).inserted)
+        current = next
+    }
+    eq(current, goal, "BFS reaches goal around wall")
+}
+
+func testSharedSimulationMovesDeterministically() {
+    let first = GameSimulation(initialUnitCount: 1)
+    let second = GameSimulation(initialUnitCount: 1)
+    first.enemyAIEnabled = false
+    second.enemyAIEnabled = false
+    let target = GameWorldBuilder.cellCenter(GameWorldBuilder.index(x: 34, z: 34))
+    let command = MultiplayerCommand(kind: "move", units: [0], x: target.x, z: target.z)
+    let initial = first.units[0].position
+
+    first.apply(command)
+    second.apply(command)
+    for _ in 0..<240 {
+        first.step()
+        second.step()
+    }
+
+    check("shared simulation advances its frame", first.frame == 240)
+    check("shared simulation moves an ordered unit", first.units[0].position != initial)
+    eq(first.makeSnapshot(), second.makeSnapshot(), "deterministic simulation snapshot")
+    check("authoritative simulation snapshot is valid", first.makeSnapshot().isValid)
+    eq(
+        first.resourceStock,
+        first.factionResourceStock[GameRules.playerFaction],
+        "player resource stock invariant"
+    )
+    eq(
+        first.populationCap,
+        first.factionPopulationCaps[GameRules.playerFaction],
+        "player population cap invariant"
+    )
+}
+
+func testSimulationReplicaDoesNotAdvance() {
+    let authoritative = GameSimulation(initialUnitCount: 2)
+    authoritative.enemyAIEnabled = false
+    for _ in 0..<30 { authoritative.step() }
+    let snapshot = authoritative.makeSnapshot()
+    let replica = GameSimulation(initialUnitCount: 0)
+
+    replica.applySnapshot(snapshot)
+    let before = replica.makeSnapshot()
+    replica.apply(MultiplayerCommand(kind: "move", units: [0], x: 20, z: 20))
+    replica.step()
+    replica.step(dt: 1)
+
+    check("snapshot-backed simulation is marked as replica", replica.isReplica)
+    eq(replica.makeSnapshot(), before, "replica ignores commands and time")
+}
+
+func testSimulationGatheringLoop() {
+    let simulation = GameSimulation(initialUnitCount: 1)
+    simulation.enemyAIEnabled = false
+    let initialAmount = simulation.resourceNodes[0].amount
+    simulation.apply(MultiplayerCommand(kind: "gather", units: [0], target: 0))
+
+    for _ in 0..<1_800 where simulation.resourceStock[GameRules.food] == 0 {
+        simulation.step()
+    }
+
+    check("worker completes a gather-and-return loop", simulation.resourceStock[GameRules.food] > 0)
+    check("gathering removes resources from the node", simulation.resourceNodes[0].amount < initialAmount)
+    eq(
+        simulation.resourceStock,
+        simulation.factionResourceStock[GameRules.playerFaction],
+        "gathering preserves player stock invariant"
+    )
+    check("gathering snapshot remains valid", simulation.makeSnapshot().isValid)
+}
+
+func testSimulationRejectsUnaffordableAndOutOfBoundsCommands() {
+    let simulation = GameSimulation(initialUnitCount: 1)
+    simulation.enemyAIEnabled = false
+    let initialPosition = simulation.units[0].position
+    let initialBuildings = simulation.buildings.count
+    simulation.apply(MultiplayerCommand(
+        kind: "move", units: [0], x: GameRules.terrainHalf + 1, z: 0
+    ))
+    simulation.apply(MultiplayerCommand(
+        kind: "build", units: [0], x: 30, z: 30, unitKind: 0
+    ))
+    simulation.step()
+
+    eq(simulation.units[0].position, initialPosition, "out-of-bounds order is ignored")
+    eq(simulation.buildings.count, initialBuildings, "unaffordable building is rejected")
+    eq(simulation.resourceStock, [0, 0, 0, 0], "rejected commands do not change resources")
+}
+
 print("Running multiplayer protocol tests...")
 testProtocolConstants()
 testCommandInitializerKeepsLegacyDefaults()
@@ -320,6 +449,12 @@ testSnapshotValidationRejectsUnsafeState()
 testSnapshotEnvelopeRoundTripsEveryStateField()
 testENetLoopback()
 testMaximumSnapshotFitsPayload()
+testSharedWorldIsDeterministic()
+testSharedBFSFlowAvoidsBlockedCells()
+testSharedSimulationMovesDeterministically()
+testSimulationReplicaDoesNotAdvance()
+testSimulationGatheringLoop()
+testSimulationRejectsUnaffordableAndOutOfBoundsCommands()
 
 if failures == 0 {
     print("ALL OK")

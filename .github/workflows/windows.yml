@@ -3,6 +3,8 @@ name: Windows
 on:
   pull_request:
   push:
+    branches:
+      - main
   workflow_dispatch:
 
 jobs:
@@ -45,8 +47,46 @@ jobs:
           }
           swift --version
 
-      - name: Build Windows client
-        run: swift build -c release --product MiniRTSWindows
+      - name: Build Windows game
+        run: swift build -c release --product MiniRTSWindows -Xswiftc -warnings-as-errors -Xcc -Werror
 
       - name: Test shared protocol and ENet
-        run: swift run ProtocolTests
+        run: swift run -Xswiftc -warnings-as-errors -Xcc -Werror ProtocolTests
+
+      - name: Package runnable Windows build
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          $bundle = Join-Path $PWD "artifacts\MiniRTSWindows"
+          $assets = Join-Path $bundle "Assets"
+          $thirdParty = Join-Path $bundle "ThirdPartyLicenses"
+          New-Item -ItemType Directory -Force -Path $assets, $thirdParty | Out-Null
+
+          $binary = Get-ChildItem -Path .build -Filter MiniRTSWindows.exe -Recurse |
+            Where-Object { $_.FullName -match '[\\/]release[\\/]' } |
+            Select-Object -First 1
+          if (-not $binary) {
+            throw "MiniRTSWindows.exe was not found under the release build directory."
+          }
+          Copy-Item $binary.FullName -Destination $bundle
+          Copy-Item "Sources\MiniRTS\Assets\*" -Destination $assets -Recurse
+          Copy-Item "WINDOWS.md" -Destination $bundle
+          Copy-Item "Vendor\ENet\LICENSE" -Destination (Join-Path $thirdParty "ENet-LICENSE.txt")
+
+          $targetInfo = swiftc -print-target-info | ConvertFrom-Json
+          foreach ($runtimePath in $targetInfo.paths.runtimeLibraryPaths) {
+            if (Test-Path $runtimePath) {
+              Get-ChildItem -Path $runtimePath -Filter *.dll -File |
+                Copy-Item -Destination $bundle -Force
+            }
+          }
+
+          Get-ChildItem -Path $bundle | Select-Object Name, Length
+
+      - name: Upload Windows game
+        uses: actions/upload-artifact@v4
+        with:
+          name: MiniRTSWindows-${{ github.sha }}
+          path: artifacts/MiniRTSWindows
+          if-no-files-found: error
+          retention-days: 14

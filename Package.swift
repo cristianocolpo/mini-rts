@@ -34,6 +34,11 @@ let package = Package(
                 .linkedLibrary("d3d11", .when(platforms: [.windows])),
                 .linkedLibrary("d3dcompiler", .when(platforms: [.windows])),
                 .linkedLibrary("dxgi", .when(platforms: [.windows])),
+                .linkedLibrary("mfplat", .when(platforms: [.windows])),
+                .linkedLibrary("mfuuid", .when(platforms: [.windows])),
+                .linkedLibrary("ole32", .when(platforms: [.windows])),
+                .linkedLibrary("oleaut32", .when(platforms: [.windows])),
+                .linkedLibrary("shlwapi", .when(platforms: [.windows])),
                 .linkedLibrary("user32", .when(platforms: [.windows]))
             ]
         ),
