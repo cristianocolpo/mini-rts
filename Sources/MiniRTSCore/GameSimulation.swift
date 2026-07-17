@@ -480,7 +480,8 @@ public final class GameSimulation {
                     constructionTarget: $0.constructionTarget,
                     workBuilding: $0.workBuilding,
                     facing: $0.facing,
-                    workAnimation: $0.workAnimation
+                    workAnimation: $0.workAnimation,
+                    visualAnimation: visualAnimation(for: $0)
                 )
             },
             buildings: buildings.map {
@@ -507,6 +508,17 @@ public final class GameSimulation {
                 )
             }
         )
+    }
+
+    private func visualAnimation(for unit: GameUnit) -> Int {
+        if unit.kind == GameRules.workerKind,
+           unit.workAnimation > GameUnitWorkAnimation.none.rawValue {
+            return unit.workAnimation + 3
+        }
+        if unit.cooldown > 0 { return GameUnitVisualAnimation.attack.rawValue }
+        if !unit.path.isEmpty || unit.goal >= 0 { return GameUnitVisualAnimation.move.rawValue }
+        if unit.holdPosition { return GameUnitVisualAnimation.defend.rawValue }
+        return GameUnitVisualAnimation.idle.rawValue
     }
 
     /// Keeps entity slots stable because multiplayer commands use array indices as IDs.

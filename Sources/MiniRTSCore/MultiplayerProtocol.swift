@@ -234,6 +234,7 @@ public struct MultiplayerUnitState: Codable, Equatable, Sendable {
     public var workBuilding: Int?
     public var facing: Float?
     public var workAnimation: Int?
+    public var visualAnimation: Int?
 
     public init(
         x: Float,
@@ -259,7 +260,8 @@ public struct MultiplayerUnitState: Codable, Equatable, Sendable {
         constructionTarget: Int,
         workBuilding: Int? = nil,
         facing: Float? = nil,
-        workAnimation: Int? = nil
+        workAnimation: Int? = nil,
+        visualAnimation: Int? = nil
     ) {
         self.x = x
         self.y = y
@@ -285,6 +287,7 @@ public struct MultiplayerUnitState: Codable, Equatable, Sendable {
         self.workBuilding = workBuilding
         self.facing = facing
         self.workAnimation = workAnimation
+        self.visualAnimation = visualAnimation
     }
 
     fileprivate func validationError(
@@ -326,7 +329,8 @@ public struct MultiplayerUnitState: Codable, Equatable, Sendable {
               (MultiplayerProtocol.minimumUnitOrder...MultiplayerProtocol.maxFrame).contains(order),
               (0...MultiplayerProtocol.maxResourceAmount).contains(carrying),
               carryingKind == -1 || (0..<MultiplayerProtocol.maxResourceKinds).contains(carryingKind),
-              workAnimation.map({ (0...GameUnitWorkAnimation.woodcut.rawValue).contains($0) }) ?? true else {
+              workAnimation.map({ (0...GameUnitWorkAnimation.woodcut.rawValue).contains($0) }) ?? true,
+              visualAnimation.map({ (0...GameUnitVisualAnimation.woodcut.rawValue).contains($0) }) ?? true else {
             return .invalidSnapshotValue("unit.order")
         }
         return nil

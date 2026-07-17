@@ -112,11 +112,27 @@ typedef struct MRTSUnitVisual {
     float y;
     float z;
     float health;
+    float facing;
     int32_t kind;
     int32_t faction;
     int32_t selected;
     int32_t enemy;
+    int32_t animation;
+    int32_t unitID;
 } MRTSUnitVisual;
+
+typedef enum MRTSUnitAnimation {
+    MRTS_UNIT_ANIMATION_IDLE = 0,
+    MRTS_UNIT_ANIMATION_MOVE = 1,
+    MRTS_UNIT_ANIMATION_ATTACK = 2,
+    MRTS_UNIT_ANIMATION_DEFEND = 3,
+    MRTS_UNIT_ANIMATION_BUILD = 4,
+    MRTS_UNIT_ANIMATION_BERRIES = 5,
+    MRTS_UNIT_ANIMATION_MINE = 6,
+    MRTS_UNIT_ANIMATION_FARM = 7,
+    MRTS_UNIT_ANIMATION_LIVESTOCK = 8,
+    MRTS_UNIT_ANIMATION_WOODCUT = 9
+} MRTSUnitAnimation;
 
 typedef struct MRTSBuildingVisual {
     float x;

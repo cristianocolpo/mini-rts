@@ -114,8 +114,10 @@ struct MRTSFrontend {
     ID3D11RenderTargetView *renderTarget = nullptr;
     ID3D11DepthStencilView *depthTarget = nullptr;
     ID3D11VertexShader *vertexShader = nullptr;
+    ID3D11VertexShader *animatedVertexShader = nullptr;
     ID3D11PixelShader *pixelShader = nullptr;
     ID3D11InputLayout *inputLayout = nullptr;
+    ID3D11InputLayout *animatedInputLayout = nullptr;
     ID3D11Buffer *vertexBuffer = nullptr;
     ID3D11Buffer *constantBuffer = nullptr;
     ID3D11BlendState *blendState = nullptr;
@@ -1648,6 +1650,7 @@ bool createShaders(MRTSFrontend *frontend) {
             float2 uv : TEXCOORD0;
             float lighting : TEXCOORD1;
             float3 worldPosition : TEXCOORD2;
+            float teamMask : TEXCOORD3;
         };
         VertexOutput vertexMain(VertexInput input) {
             VertexOutput output;
@@ -1662,6 +1665,35 @@ bool createShaders(MRTSFrontend *frontend) {
             output.color = input.color;
             output.uv = input.uv;
             output.worldPosition = worldPosition.xyz;
+            output.teamMask = 1.0;
+            return output;
+        }
+        struct AnimatedVertexInput {
+            float3 positionA : POSITION0;
+            float3 normalA : NORMAL0;
+            float4 colorA : COLOR0;
+            float2 uvA : TEXCOORD0;
+            float3 positionB : POSITION1;
+            float3 normalB : NORMAL1;
+            float4 colorB : COLOR1;
+            float2 uvB : TEXCOORD1;
+        };
+        VertexOutput animatedVertexMain(AnimatedVertexInput input) {
+            VertexOutput output;
+            float frameBlend = saturate(material.w);
+            float3 localPosition = lerp(input.positionA, input.positionB, frameBlend);
+            float3 localNormal = normalize(lerp(input.normalA, input.normalB, frameBlend));
+            float4 worldPosition = mul(float4(localPosition, 1.0), model);
+            output.position = mul(worldPosition, viewProjection);
+            float3 worldNormal = mul(float4(localNormal, 0.0), normalTransform).xyz;
+            float normalLength = dot(worldNormal, worldNormal);
+            output.lighting = normalLength > 0.001
+                ? 0.48 + 0.52 * saturate(dot(normalize(worldNormal), normalize(lightDirection.xyz)))
+                : 1.0;
+            output.color = float4(1.0, 1.0, 1.0, 1.0);
+            output.uv = lerp(input.uvA, input.uvB, frameBlend);
+            output.worldPosition = worldPosition.xyz;
+            output.teamMask = saturate(lerp(input.colorA.x, input.colorB.x, frameBlend));
             return output;
         }
         float4 pixelMain(VertexOutput input) : SV_TARGET {
@@ -1671,10 +1703,11 @@ bool createShaders(MRTSFrontend *frontend) {
                 baseColor.rgb = sampled.rgb * lerp(input.color.rgb, float3(1.0, 1.0, 1.0), 0.72);
                 baseColor.a *= sampled.a;
             }
+            float tintWeight = material.w >= 0.0 ? input.teamMask : 1.0;
             float3 tintScale = lerp(
                 float3(1.0, 1.0, 1.0),
                 saturate(tint.rgb * 1.35),
-                saturate(material.y)
+                saturate(material.y * tintWeight)
             );
             float fogShade = 1.0;
             if (material.z > 0.5) {
@@ -1686,10 +1719,13 @@ bool createShaders(MRTSFrontend *frontend) {
         }
     )hlsl";
     ID3DBlob *vertexBytecode = nullptr;
+    ID3DBlob *animatedVertexBytecode = nullptr;
     ID3DBlob *pixelBytecode = nullptr;
     if (!compileShader(shaderSource, "vertexMain", "vs_4_0", &vertexBytecode) ||
+        !compileShader(shaderSource, "animatedVertexMain", "vs_4_0", &animatedVertexBytecode) ||
         !compileShader(shaderSource, "pixelMain", "ps_4_0", &pixelBytecode)) {
         releaseCOM(vertexBytecode);
+        releaseCOM(animatedVertexBytecode);
         releaseCOM(pixelBytecode);
         return false;
     }
@@ -1699,6 +1735,14 @@ bool createShaders(MRTSFrontend *frontend) {
         nullptr,
         &frontend->vertexShader
     );
+    if (SUCCEEDED(result)) {
+        result = frontend->device->CreateVertexShader(
+            animatedVertexBytecode->GetBufferPointer(),
+            animatedVertexBytecode->GetBufferSize(),
+            nullptr,
+            &frontend->animatedVertexShader
+        );
+    }
     if (SUCCEEDED(result)) {
         result = frontend->device->CreatePixelShader(
             pixelBytecode->GetBufferPointer(),
@@ -1722,6 +1766,25 @@ bool createShaders(MRTSFrontend *frontend) {
             &frontend->inputLayout
         );
     }
+    D3D11_INPUT_ELEMENT_DESC animatedLayout[] = {
+        {"POSITION", 0, DXGI_FORMAT_R32G32B32_FLOAT, 0, 0, D3D11_INPUT_PER_VERTEX_DATA, 0},
+        {"NORMAL", 0, DXGI_FORMAT_R32G32B32_FLOAT, 0, 12, D3D11_INPUT_PER_VERTEX_DATA, 0},
+        {"COLOR", 0, DXGI_FORMAT_R32G32B32A32_FLOAT, 0, 24, D3D11_INPUT_PER_VERTEX_DATA, 0},
+        {"TEXCOORD", 0, DXGI_FORMAT_R32G32_FLOAT, 0, 40, D3D11_INPUT_PER_VERTEX_DATA, 0},
+        {"POSITION", 1, DXGI_FORMAT_R32G32B32_FLOAT, 1, 0, D3D11_INPUT_PER_VERTEX_DATA, 0},
+        {"NORMAL", 1, DXGI_FORMAT_R32G32B32_FLOAT, 1, 12, D3D11_INPUT_PER_VERTEX_DATA, 0},
+        {"COLOR", 1, DXGI_FORMAT_R32G32B32A32_FLOAT, 1, 24, D3D11_INPUT_PER_VERTEX_DATA, 0},
+        {"TEXCOORD", 1, DXGI_FORMAT_R32G32_FLOAT, 1, 40, D3D11_INPUT_PER_VERTEX_DATA, 0}
+    };
+    if (SUCCEEDED(result)) {
+        result = frontend->device->CreateInputLayout(
+            animatedLayout,
+            static_cast<UINT>(sizeof(animatedLayout) / sizeof(animatedLayout[0])),
+            animatedVertexBytecode->GetBufferPointer(),
+            animatedVertexBytecode->GetBufferSize(),
+            &frontend->animatedInputLayout
+        );
+    }
     if (SUCCEEDED(result)) {
         D3D11_BUFFER_DESC constants{};
         constants.ByteWidth = sizeof(SceneConstants);
@@ -1730,6 +1793,7 @@ bool createShaders(MRTSFrontend *frontend) {
         result = frontend->device->CreateBuffer(&constants, nullptr, &frontend->constantBuffer);
     }
     vertexBytecode->Release();
+    animatedVertexBytecode->Release();
     pixelBytecode->Release();
     return SUCCEEDED(result);
 }
@@ -2402,7 +2466,8 @@ void buildScene(
             continue;
         }
         float radius = unit.kind == 3 ? 1.35f : (unit.kind == 2 ? 1.12f : 0.92f);
-        if (frontend->assets.unitMesh(unit.kind) == nullptr) {
+        if (frontend->assets.unitMesh(unit.kind) == nullptr &&
+            frontend->assets.animatedUnitMesh(unit.kind, 0) == nullptr) {
             float height = unit.kind == 3 ? 3.7f : (unit.kind == 2 ? 3.0f : 2.5f);
             Color color = factionColor(unit.faction, unit.enemy != 0, unit.health);
             Color base = color;
@@ -2466,7 +2531,8 @@ void updateSceneConstants(
     DirectX::XMMATRIX model,
     Color tint,
     bool textured,
-    float tintStrength
+    float tintStrength,
+    float animationBlend
 ) {
     using namespace DirectX;
     SceneConstants constants{};
@@ -2486,7 +2552,7 @@ void updateSceneConstants(
         textured ? 1.0f : 0.0f,
         tintStrength,
         fogEnabled ? 1.0f : 0.0f,
-        0
+        animationBlend
     );
     frontend->context->UpdateSubresource(frontend->constantBuffer, 0, nullptr, &constants, 0, 0);
     frontend->context->VSSetConstantBuffers(0, 1, &frontend->constantBuffer);
@@ -2505,11 +2571,12 @@ void prepareDraw(
     DirectX::XMMATRIX model,
     Color tint,
     ID3D11ShaderResourceView *texture,
-    float tintStrength
+    float tintStrength,
+    float animationBlend = -1.0f
 ) {
     bool textured = texture != nullptr && frontend->assets.sampler != nullptr;
     bindTexture(frontend, textured ? texture : nullptr);
-    updateSceneConstants(frontend, model, tint, textured, tintStrength);
+    updateSceneConstants(frontend, model, tint, textured, tintStrength, animationBlend);
 }
 
 void drawAssetMesh(
@@ -2523,10 +2590,84 @@ void drawAssetMesh(
     if (mesh == nullptr || !mesh->available()) {
         return;
     }
+    frontend->context->IASetInputLayout(frontend->inputLayout);
+    frontend->context->VSSetShader(frontend->vertexShader, nullptr, 0);
     prepareDraw(frontend, model, tint, texture, tintStrength);
     UINT stride = sizeof(Vertex);
     UINT offset = 0;
     frontend->context->IASetVertexBuffers(0, 1, &mesh->vertexBuffer, &stride, &offset);
+    frontend->context->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+    frontend->context->Draw(mesh->vertexCount, 0);
+}
+
+const char *unitAnimationName(int32_t animation) {
+    static const char *names[] = {
+        "idle", "move", "attack", "defend", "build",
+        "berries", "mine", "farm", "livestock", "woodcut"
+    };
+    return animation >= 0 && animation < static_cast<int32_t>(sizeof(names) / sizeof(names[0]))
+        ? names[animation] : names[0];
+}
+
+const MRTSUnitAnimationClip *findUnitAnimationClip(
+    const MRTSAnimatedUnitMesh &mesh,
+    const char *name
+) {
+    auto match = std::find_if(mesh.clips.begin(), mesh.clips.end(), [&](const auto &clip) {
+        return clip.name == name;
+    });
+    if (match != mesh.clips.end()) {
+        return &*match;
+    }
+    match = std::find_if(mesh.clips.begin(), mesh.clips.end(), [](const auto &clip) {
+        return clip.name == "idle";
+    });
+    return match != mesh.clips.end() ? &*match : &mesh.clips.front();
+}
+
+int32_t unitLOD(const MRTSFrontend *frontend, const MRTSUnitVisual &unit) {
+    if (unit.selected != 0) {
+        return 0;
+    }
+    float unitHeight = unit.kind == 3 ? 3.8f : (unit.kind == 2 ? 3.2f : 2.8f);
+    float projectedPixels = unitHeight * static_cast<float>(frontend->height) /
+        std::max(frontend->cameraSpan, 1.0f);
+    if (projectedPixels >= 110.0f) {
+        return 0;
+    }
+    return projectedPixels >= 45.0f ? 1 : 2;
+}
+
+void drawAnimatedUnit(
+    MRTSFrontend *frontend,
+    const MRTSAnimatedUnitMesh *mesh,
+    const MRTSUnitVisual &unit,
+    DirectX::XMMATRIX model,
+    Color tint
+) {
+    if (mesh == nullptr || !mesh->available() || frontend->animatedVertexShader == nullptr ||
+        frontend->animatedInputLayout == nullptr) {
+        return;
+    }
+    const MRTSUnitAnimationClip *clip = findUnitAnimationClip(
+        *mesh, unitAnimationName(unit.animation)
+    );
+    double phase = static_cast<double>((unit.unitID * 37) % 97) / 97.0;
+    double frameTime = (static_cast<double>(GetTickCount64()) / 1000.0 + phase) * clip->fps;
+    double localFrame = std::fmod(frameTime, static_cast<double>(clip->frameCount));
+    uint32_t frameA = clip->firstFrame + static_cast<uint32_t>(localFrame);
+    uint32_t frameB = clip->firstFrame +
+        (static_cast<uint32_t>(localFrame) + 1) % clip->frameCount;
+    float blend = static_cast<float>(localFrame - std::floor(localFrame));
+
+    prepareDraw(frontend, model, tint, frontend->assets.unitTexture, 0.92f, blend);
+    frontend->context->IASetInputLayout(frontend->animatedInputLayout);
+    frontend->context->VSSetShader(frontend->animatedVertexShader, nullptr, 0);
+    ID3D11Buffer *buffers[] = {mesh->vertexBuffer, mesh->vertexBuffer};
+    UINT strides[] = {sizeof(Vertex), sizeof(Vertex)};
+    UINT frameStride = mesh->vertexCount * sizeof(Vertex);
+    UINT offsets[] = {frameA * frameStride, frameB * frameStride};
+    frontend->context->IASetVertexBuffers(0, 2, buffers, strides, offsets);
     frontend->context->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
     frontend->context->Draw(mesh->vertexCount, 0);
 }
@@ -2556,14 +2697,25 @@ void drawAssetScene(MRTSFrontend *frontend) {
         if (unit.health <= 0) {
             continue;
         }
-        const MRTSAssetMesh *mesh = frontend->assets.unitMesh(unit.kind);
-        if (mesh == nullptr) {
-            continue;
+        int32_t lod = unitLOD(frontend, unit);
+        const MRTSAnimatedUnitMesh *animatedMesh = frontend->assets.animatedUnitMesh(unit.kind, lod);
+        if (animatedMesh == nullptr && lod != 0) {
+            animatedMesh = frontend->assets.animatedUnitMesh(unit.kind, 0);
         }
-        XMMATRIX model = XMMatrixTranslation(unit.x, unit.y, unit.z);
+        XMMATRIX model = XMMatrixRotationY(-unit.facing) *
+            XMMatrixTranslation(unit.x, unit.y, unit.z);
         Color tint = factionColor(unit.faction, unit.enemy != 0, unit.health);
-        drawAssetMesh(frontend, mesh, model, tint, frontend->assets.unitTexture, 0.40f);
+        if (animatedMesh != nullptr) {
+            drawAnimatedUnit(frontend, animatedMesh, unit, model, tint);
+        } else {
+            drawAssetMesh(
+                frontend, frontend->assets.unitMesh(unit.kind), model, tint,
+                frontend->assets.unitTexture, 0.40f
+            );
+        }
     }
+    frontend->context->IASetInputLayout(frontend->inputLayout);
+    frontend->context->VSSetShader(frontend->vertexShader, nullptr, 0);
 }
 
 void releaseGraphics(MRTSFrontend *frontend) {
@@ -2579,8 +2731,10 @@ void releaseGraphics(MRTSFrontend *frontend) {
     releaseCOM(frontend->blendState);
     releaseCOM(frontend->constantBuffer);
     releaseCOM(frontend->vertexBuffer);
+    releaseCOM(frontend->animatedInputLayout);
     releaseCOM(frontend->inputLayout);
     releaseCOM(frontend->pixelShader);
+    releaseCOM(frontend->animatedVertexShader);
     releaseCOM(frontend->vertexShader);
     releaseRenderTarget(frontend);
     releaseDevice(frontend);

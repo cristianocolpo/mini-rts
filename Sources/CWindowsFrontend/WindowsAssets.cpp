@@ -9,9 +9,11 @@
 #include <cfloat>
 #include <climits>
 #include <cmath>
+#include <cstring>
 #include <cstdlib>
 #include <sstream>
 #include <string>
+#include <utility>
 #include <vector>
 
 #pragma comment(lib, "ole32.lib")
@@ -20,7 +22,11 @@
 namespace {
 
 constexpr uint64_t kMaximumOBJBytes = 128ULL * 1024ULL * 1024ULL;
+constexpr uint64_t kMaximumUnitMeshBytes = 256ULL * 1024ULL * 1024ULL;
 constexpr size_t kMaximumOBJElements = 5000000;
+constexpr size_t kUnitMeshHeaderBytes = 24;
+constexpr size_t kUnitMeshClipBytes = 44;
+constexpr size_t kUnitMeshVertexBytes = 48;
 
 template <typename T>
 void releaseCOM(T *&value) {
@@ -176,6 +182,74 @@ bool readTextFile(const std::wstring &path, std::string &contents) {
     }
     return true;
 }
+
+bool readBinaryFile(const std::wstring &path, std::vector<uint8_t> &contents) {
+    HANDLE file = CreateFileW(
+        path.c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING,
+        FILE_ATTRIBUTE_NORMAL | FILE_FLAG_SEQUENTIAL_SCAN, nullptr
+    );
+    if (file == INVALID_HANDLE_VALUE) {
+        return false;
+    }
+    LARGE_INTEGER size{};
+    if (!GetFileSizeEx(file, &size) || size.QuadPart <= 0 ||
+        static_cast<uint64_t>(size.QuadPart) > kMaximumUnitMeshBytes) {
+        CloseHandle(file);
+        return false;
+    }
+    contents.resize(static_cast<size_t>(size.QuadPart));
+    size_t offset = 0;
+    while (offset < contents.size()) {
+        DWORD chunk = static_cast<DWORD>(std::min<size_t>(contents.size() - offset, 1024 * 1024));
+        DWORD bytesRead = 0;
+        if (!ReadFile(file, contents.data() + offset, chunk, &bytesRead, nullptr) || bytesRead == 0) {
+            contents.clear();
+            CloseHandle(file);
+            return false;
+        }
+        offset += bytesRead;
+    }
+    CloseHandle(file);
+    return true;
+}
+
+class UnitMeshReader {
+public:
+    explicit UnitMeshReader(const std::vector<uint8_t> &source) : bytes(source) {}
+
+    bool readUInt32(uint32_t &value) {
+        if (remaining() < sizeof(uint32_t)) {
+            return false;
+        }
+        std::memcpy(&value, bytes.data() + offset, sizeof(value));
+        offset += sizeof(value);
+        return true;
+    }
+
+    bool readFloat(float &value) {
+        uint32_t bits = 0;
+        if (!readUInt32(bits)) {
+            return false;
+        }
+        std::memcpy(&value, &bits, sizeof(value));
+        return std::isfinite(value);
+    }
+
+    bool readBytes(size_t count, const uint8_t *&value) {
+        if (remaining() < count) {
+            return false;
+        }
+        value = bytes.data() + offset;
+        offset += count;
+        return true;
+    }
+
+    size_t remaining() const { return bytes.size() - offset; }
+
+private:
+    const std::vector<uint8_t> &bytes;
+    size_t offset = 0;
+};
 
 Point3 subtract(Point3 lhs, Point3 rhs) {
     return {lhs.x - rhs.x, lhs.y - rhs.y, lhs.z - rhs.z};
@@ -395,6 +469,113 @@ bool loadMesh(ID3D11Device *device, const std::wstring &path, MRTSAssetMesh &mes
     return true;
 }
 
+bool readAnimationClip(
+    UnitMeshReader &reader,
+    uint32_t totalFrameCount,
+    MRTSUnitAnimationClip &clip
+) {
+    const uint8_t *nameBytes = nullptr;
+    if (!reader.readBytes(32, nameBytes)) {
+        return false;
+    }
+    const uint8_t *terminator = std::find(nameBytes, nameBytes + 32, uint8_t{0});
+    if (terminator == nameBytes || terminator == nameBytes + 32 ||
+        !std::all_of(terminator, nameBytes + 32, [](uint8_t value) { return value == 0; })) {
+        return false;
+    }
+    clip.name.assign(reinterpret_cast<const char *>(nameBytes), terminator - nameBytes);
+    if (!reader.readUInt32(clip.firstFrame) || !reader.readUInt32(clip.frameCount) ||
+        !reader.readFloat(clip.fps) || clip.frameCount == 0 || clip.fps <= 0 ||
+        clip.firstFrame >= totalFrameCount ||
+        static_cast<uint64_t>(clip.firstFrame) + clip.frameCount > totalFrameCount) {
+        return false;
+    }
+    return true;
+}
+
+bool loadAnimatedUnitMesh(
+    ID3D11Device *device,
+    const std::wstring &path,
+    MRTSAnimatedUnitMesh &mesh
+) {
+    std::vector<uint8_t> bytes;
+    if (!readBinaryFile(path, bytes) || bytes.size() < kUnitMeshHeaderBytes) {
+        return false;
+    }
+    UnitMeshReader reader(bytes);
+    const uint8_t *magic = nullptr;
+    uint32_t version = 0;
+    uint32_t vertexCount = 0;
+    uint32_t frameCount = 0;
+    uint32_t clipCount = 0;
+    if (!reader.readBytes(8, magic) || std::memcmp(magic, "MRTSUNT1", 8) != 0 ||
+        !reader.readUInt32(version) || version != 1 ||
+        !reader.readUInt32(vertexCount) || !reader.readUInt32(frameCount) ||
+        !reader.readUInt32(clipCount) || vertexCount == 0 || frameCount == 0 ||
+        clipCount == 0 || clipCount > 64) {
+        return false;
+    }
+    uint64_t storedVertexCount = static_cast<uint64_t>(vertexCount) * frameCount;
+    if (storedVertexCount > (UINT64_MAX - kUnitMeshHeaderBytes) / kUnitMeshVertexBytes) {
+        return false;
+    }
+    uint64_t expectedBytes = kUnitMeshHeaderBytes +
+        static_cast<uint64_t>(clipCount) * kUnitMeshClipBytes +
+        storedVertexCount * kUnitMeshVertexBytes;
+    if (expectedBytes != bytes.size() || storedVertexCount > UINT_MAX / sizeof(MRTSAssetVertex)) {
+        return false;
+    }
+
+    std::vector<MRTSUnitAnimationClip> clips;
+    clips.reserve(clipCount);
+    for (uint32_t index = 0; index < clipCount; ++index) {
+        MRTSUnitAnimationClip clip;
+        if (!readAnimationClip(reader, frameCount, clip) ||
+            std::any_of(clips.begin(), clips.end(), [&](const MRTSUnitAnimationClip &value) {
+                return value.name == clip.name;
+            })) {
+            return false;
+        }
+        clips.push_back(std::move(clip));
+    }
+
+    std::vector<MRTSAssetVertex> vertices;
+    vertices.reserve(static_cast<size_t>(storedVertexCount));
+    for (uint64_t index = 0; index < storedVertexCount; ++index) {
+        float values[12]{};
+        for (float &value : values) {
+            if (!reader.readFloat(value)) {
+                return false;
+            }
+        }
+        vertices.push_back({
+            values[0], values[1], values[2],
+            values[4], values[5], values[6],
+            values[7], 1, 1, 1,
+            values[8], 1.0f - values[9]
+        });
+    }
+    if (reader.remaining() != 0) {
+        return false;
+    }
+
+    D3D11_BUFFER_DESC description{};
+    description.ByteWidth = static_cast<UINT>(vertices.size() * sizeof(MRTSAssetVertex));
+    description.Usage = D3D11_USAGE_IMMUTABLE;
+    description.BindFlags = D3D11_BIND_VERTEX_BUFFER;
+    D3D11_SUBRESOURCE_DATA data{};
+    data.pSysMem = vertices.data();
+    ID3D11Buffer *buffer = nullptr;
+    if (FAILED(device->CreateBuffer(&description, &data, &buffer))) {
+        return false;
+    }
+    mesh.vertexBuffer = buffer;
+    mesh.vertexCount = vertexCount;
+    mesh.frameCount = frameCount;
+    mesh.clips = std::move(clips);
+    return true;
+}
+
 bool createTexture(
     ID3D11Device *device,
     uint32_t width,
@@ -491,6 +672,13 @@ void releaseMesh(MRTSAssetMesh &mesh) {
     mesh.vertexCount = 0;
 }
 
+void releaseAnimatedUnitMesh(MRTSAnimatedUnitMesh &mesh) {
+    releaseCOM(mesh.vertexBuffer);
+    mesh.vertexCount = 0;
+    mesh.frameCount = 0;
+    mesh.clips.clear();
+}
+
 } // namespace
 
 MRTSWindowsAssets::~MRTSWindowsAssets() {
@@ -526,6 +714,7 @@ void MRTSWindowsAssets::load(ID3D11Device *device) {
         L"worker", L"falangita", L"ossibeles", L"hipparchos"
     };
     int loadedMeshes = 0;
+    int loadedAnimatedMeshes = 0;
     for (int index = 0; index < buildingMeshCount; ++index) {
         std::wstring filename = std::wstring(buildingNames[index]) + L".obj";
         std::wstring path = joinPath(root, L"Generated\\Models\\Buildings\\" + filename);
@@ -542,6 +731,18 @@ void MRTSWindowsAssets::load(ID3D11Device *device) {
             ++loadedMeshes;
         } else {
             debugAssetMessage(L"could not load " + filename);
+        }
+        for (int lod = 0; lod < unitLODCount; ++lod) {
+            std::wstring suffix = lod == 0 ? L"" : L"-lod" + std::to_wstring(lod);
+            std::wstring animatedFilename = std::wstring(unitNames[index]) + suffix + L".unitmesh";
+            std::wstring animatedPath = joinPath(
+                root, L"Generated\\Models\\Units\\" + animatedFilename
+            );
+            if (loadAnimatedUnitMesh(device, animatedPath, animatedUnitMeshes[lod][index])) {
+                ++loadedAnimatedMeshes;
+            } else {
+                debugAssetMessage(L"could not load " + animatedFilename);
+            }
         }
     }
 
@@ -591,7 +792,9 @@ void MRTSWindowsAssets::load(ID3D11Device *device) {
     }
     debugAssetMessage(
         L"loaded " + std::to_wstring(loadedMeshes) + L"/" +
-        std::to_wstring(buildingMeshCount + unitMeshCount) + L" OBJ meshes from " + root
+        std::to_wstring(buildingMeshCount + unitMeshCount) + L" OBJ meshes and " +
+        std::to_wstring(loadedAnimatedMeshes) + L"/" +
+        std::to_wstring(unitLODCount * unitMeshCount) + L" animated unit meshes from " + root
     );
 }
 
@@ -601,6 +804,11 @@ void MRTSWindowsAssets::release() {
     }
     for (MRTSAssetMesh &mesh : unitMeshes) {
         releaseMesh(mesh);
+    }
+    for (auto &lod : animatedUnitMeshes) {
+        for (MRTSAnimatedUnitMesh &mesh : lod) {
+            releaseAnimatedUnitMesh(mesh);
+        }
     }
     releaseCOM(sampler);
     releaseCOM(whiteTexture);
@@ -629,6 +837,14 @@ const MRTSAssetMesh *MRTSWindowsAssets::unitMesh(int32_t kind) const {
         return nullptr;
     }
     return &unitMeshes[kind];
+}
+
+const MRTSAnimatedUnitMesh *MRTSWindowsAssets::animatedUnitMesh(int32_t kind, int32_t lod) const {
+    if (kind < 0 || kind >= unitMeshCount || lod < 0 || lod >= unitLODCount ||
+        !animatedUnitMeshes[lod][kind].available()) {
+        return nullptr;
+    }
+    return &animatedUnitMeshes[lod][kind];
 }
 
 #else

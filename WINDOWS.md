@@ -4,7 +4,7 @@ The Windows target is a native Swift executable with a Win32/Direct3D 11 fronten
 
 Map generation, units, buildings, resources, BFS flow fields, economy, construction, production, garrisoning, upgrades, combat, AI, fog visibility, and match results live in the shared `MiniRTSCore` module. Commands, handshake, recovery keyframes, and the final state are reliable. Frequent world snapshots use ENet's sequenced unreliable UDP channel so a delayed update never blocks newer state.
 
-The Windows presentation is also native: asset-backed unit/building meshes, textured terrain with water and relief, authoritative fog of war, a clickable minimap, music, menu, HUD, selection rectangle, construction controls, and end-of-match screen are part of the executable.
+The Windows presentation is also native: animated `.unitmesh` units with three automatic LODs, asset-backed buildings, textured terrain with water and relief, authoritative fog of war, a clickable minimap, music, menu, HUD, selection rectangle, construction controls, and end-of-match screen are part of the executable.
 
 ## Requirements
 
@@ -83,7 +83,7 @@ Choose **Host online** in the main menu, then join from Windows using the Mac's 
 - Full snapshots run at 10 Hz; remote motion is displayed with a 100 ms interpolation delay and no extrapolation. A compact binary/delta format remains a later optimization for very large stress-test matches.
 - Current Windows and macOS hosts use the same deterministic `MiniRTSCore` simulation and AI. The host platform no longer changes online rules.
 - Current hosts redact hidden enemy units, buildings, orders, garrisons, production, economy, and live changes to explored resources before transmission. A legacy host that sends no visibility map remains compatible and runs without client-side fog.
-- Core play is ported. The macOS-only map editor, diplomacy/trade panel, developer console/telemetry, and animated `.unitmesh` pipeline are not yet part of the Windows frontend; Windows currently renders the supplied static OBJ models.
+- Core play and the animated unit pipeline are ported. The macOS-only map editor, diplomacy/trade panel, and developer console/telemetry are not part of the Windows frontend. Static OBJ unit models remain packaged as a fallback for missing or invalid animated assets.
 - The shared AI supports economy, construction, recovery of abandoned sites, production, and attacks. The older macOS single-player renderer still has additional adaptive strategies that are not used for online authority. Host migration is not supported.
 
 ## Verification

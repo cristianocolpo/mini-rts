@@ -498,6 +498,7 @@ final class WindowsGameClient {
             guard element.element.health > 0, element.element.garrisonedIn < 0 else { return nil }
             return unitVisual(
                 element.element,
+                unitID: element.offset,
                 selected: selection.contains(element.offset),
                 factionChoice: options.factionChoice
             )
@@ -843,6 +844,9 @@ final class WindowsGameClient {
             result.units[index].y = interpolate(old.y, new.y, factor)
             result.units[index].z = interpolate(old.z, new.z, factor)
             result.units[index].health = interpolate(old.health, new.health, factor)
+            if let oldFacing = old.facing, let newFacing = new.facing {
+                result.units[index].facing = interpolateAngle(oldFacing, newFacing, factor)
+            }
         }
     }
 
@@ -878,6 +882,13 @@ final class WindowsGameClient {
 
     func interpolate(_ old: Float, _ new: Float, _ factor: Float) -> Float {
         old + (new - old) * factor
+    }
+
+    func interpolateAngle(_ old: Float, _ new: Float, _ factor: Float) -> Float {
+        var delta = (new - old).truncatingRemainder(dividingBy: .pi * 2)
+        if delta > .pi { delta -= .pi * 2 }
+        if delta < -.pi { delta += .pi * 2 }
+        return old + delta * factor
     }
 
     var interpolatesRemoteSnapshots: Bool {

@@ -8,6 +8,19 @@ public enum GameUnitWorkAnimation: Int, Sendable {
     case woodcut
 }
 
+public enum GameUnitVisualAnimation: Int, Sendable {
+    case idle = 0
+    case move
+    case attack
+    case defend
+    case build
+    case berries
+    case mine
+    case farm
+    case livestock
+    case woodcut
+}
+
 public struct GameUnit: Sendable {
     public var position: SIMD3<Float>
     public var path: [SIMD3<Float>]

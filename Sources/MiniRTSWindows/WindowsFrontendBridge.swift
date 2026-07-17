@@ -132,6 +132,7 @@ func squaredDistance(_ x0: Float, _ z0: Float, _ x1: Float, _ z1: Float) -> Floa
 
 func unitVisual(
     _ unit: MultiplayerUnitState,
+    unitID: Int,
     selected: Bool,
     factionChoice: Int
 ) -> MRTSUnitVisual {
@@ -140,13 +141,28 @@ func unitVisual(
     visual.y = unit.y
     visual.z = unit.z
     visual.health = unit.health
+    visual.facing = unit.facing ?? 0
     visual.kind = Int32(clamping: unit.kind)
     let visualFaction = !unit.enemy && unit.faction == GameRules.playerFaction
         ? factionChoice : unit.faction
     visual.faction = Int32(clamping: visualFaction)
     visual.selected = selected ? 1 : 0
     visual.enemy = unit.enemy ? 1 : 0
+    visual.animation = Int32(clamping: unit.visualAnimation ?? fallbackVisualAnimation(unit))
+    visual.unitID = Int32(clamping: unitID)
     return visual
+}
+
+func fallbackVisualAnimation(_ unit: MultiplayerUnitState) -> Int {
+    if unit.kind == GameRules.workerKind,
+       let work = unit.workAnimation,
+       work > GameUnitWorkAnimation.none.rawValue {
+        return work + 3
+    }
+    if unit.attackTarget >= 0 { return GameUnitVisualAnimation.attack.rawValue }
+    if unit.goal >= 0 { return GameUnitVisualAnimation.move.rawValue }
+    if unit.holdPosition { return GameUnitVisualAnimation.defend.rawValue }
+    return GameUnitVisualAnimation.idle.rawValue
 }
 
 func buildingVisual(

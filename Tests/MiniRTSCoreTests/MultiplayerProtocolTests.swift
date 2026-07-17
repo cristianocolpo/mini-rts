@@ -184,7 +184,8 @@ func testSnapshotEnvelopeRoundTripsEveryStateField() {
         resourceTarget: 0, carrying: 15, carryingKind: 1,
         returningResource: true, garrisonedIn: 0, garrisonTarget: 0,
         constructionTarget: 0, workBuilding: 0, facing: 1.25,
-        workAnimation: GameUnitWorkAnimation.farm.rawValue
+        workAnimation: GameUnitWorkAnimation.farm.rawValue,
+        visualAnimation: GameUnitVisualAnimation.farm.rawValue
     )
     let building = MultiplayerBuildingState(
         x: 20, y: 21, z: 22, kind: 3, level: 4, health: 0.5,
@@ -244,11 +245,13 @@ func testSnapshotEnvelopeRoundTripsEveryStateField() {
         legacyUnitObject.removeValue(forKey: "workBuilding")
         legacyUnitObject.removeValue(forKey: "facing")
         legacyUnitObject.removeValue(forKey: "workAnimation")
+        legacyUnitObject.removeValue(forKey: "visualAnimation")
         let legacyUnitData = try JSONSerialization.data(withJSONObject: legacyUnitObject)
         let legacyUnit = try JSONDecoder().decode(MultiplayerUnitState.self, from: legacyUnitData)
         eq(legacyUnit.workBuilding, nil, "legacy unit work-building default")
         eq(legacyUnit.facing, nil, "legacy unit facing default")
         eq(legacyUnit.workAnimation, nil, "legacy unit animation default")
+        eq(legacyUnit.visualAnimation, nil, "legacy unit visual animation default")
     } catch {
         failures += 1
         print("FAIL snapshot JSON round-trip: \(error)")
@@ -287,7 +290,8 @@ func maximumSnapshot(frame: Int) -> MultiplayerSnapshot {
         resourceTarget: -1, carrying: 0, carryingKind: -1,
         returningResource: false, garrisonedIn: -1, garrisonTarget: -1,
         constructionTarget: -1, workBuilding: 0, facing: 1.5,
-        workAnimation: GameUnitWorkAnimation.woodcut.rawValue
+        workAnimation: GameUnitWorkAnimation.woodcut.rawValue,
+        visualAnimation: GameUnitVisualAnimation.woodcut.rawValue
     )
     let building = MultiplayerBuildingState(
         x: 3, y: 0, z: 4, kind: 0, level: 1, health: 1,
@@ -492,6 +496,42 @@ func testSharedSimulationMovesDeterministically() {
     )
 }
 
+func testSnapshotCarriesObservableUnitAnimation() {
+    let simulation = GameSimulation(initialUnitCount: 1)
+    eq(
+        simulation.makeSnapshot().units[0].visualAnimation,
+        GameUnitVisualAnimation.idle.rawValue,
+        "idle unit publishes idle animation"
+    )
+
+    var movingWorld = GameWorldBuilder.makeWorld(initialUnitCount: 1)
+    movingWorld.units[0].goal = GameWorldBuilder.index(x: 34, z: 34)
+    let moving = GameSimulation(initialWorld: movingWorld)
+    eq(
+        moving.makeSnapshot().units[0].visualAnimation,
+        GameUnitVisualAnimation.move.rawValue,
+        "ordered unit publishes movement animation"
+    )
+
+    var attackingWorld = movingWorld
+    attackingWorld.units[0].cooldown = GameRules.attackCooldown
+    let attacking = GameSimulation(initialWorld: attackingWorld)
+    eq(
+        attacking.makeSnapshot().units[0].visualAnimation,
+        GameUnitVisualAnimation.attack.rawValue,
+        "combat cooldown publishes attack animation"
+    )
+
+    var workingWorld = attackingWorld
+    workingWorld.units[0].workAnimation = GameUnitWorkAnimation.farm.rawValue
+    let working = GameSimulation(initialWorld: workingWorld)
+    eq(
+        working.makeSnapshot().units[0].visualAnimation,
+        GameUnitVisualAnimation.farm.rawValue,
+        "worker activity publishes its observable animation"
+    )
+}
+
 func testViewerSnapshotVisibilityIsDeterministicAndRedacted() {
     let first = GameSimulation(initialUnitCount: 2)
     let second = GameSimulation(initialUnitCount: 2)
@@ -644,6 +684,7 @@ func testVisibleHostileIntentAndGarrisonStayPrivate() {
     world.units[visibleHostile].returningResource = true
     world.units[visibleHostile].garrisonTarget = 0
     world.units[visibleHostile].constructionTarget = 0
+    world.units[visibleHostile].cooldown = GameRules.attackCooldown
 
     let simulation = GameSimulation(initialWorld: world)
     simulation.enemyAIEnabled = false
@@ -667,6 +708,11 @@ func testVisibleHostileIntentAndGarrisonStayPrivate() {
     check("visible hostile return state is private", !visible.returningResource)
     eq(visible.garrisonTarget, -1, "visible hostile garrison target is private")
     eq(visible.constructionTarget, -1, "visible hostile construction target is private")
+    eq(
+        visible.visualAnimation,
+        GameUnitVisualAnimation.attack.rawValue,
+        "visible hostile keeps its observable animation"
+    )
 
     eq(
         viewer.units[hostileGarrison],
@@ -1335,6 +1381,7 @@ testMaximumSnapshotFitsPayload()
 testSharedWorldIsDeterministic()
 testSharedBFSFlowAvoidsBlockedCells()
 testSharedSimulationMovesDeterministically()
+testSnapshotCarriesObservableUnitAnimation()
 testViewerSnapshotVisibilityIsDeterministicAndRedacted()
 testSharedPrivacyFilterMatchesAuthorityViewerSnapshot()
 testVisibleHostileIntentAndGarrisonStayPrivate()
