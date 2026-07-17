@@ -179,6 +179,17 @@ public final class MultiplayerSession {
         queue.async { [self] in beginGracefulShutdown() }
     }
 
+    /// Releases the ENet host before returning. Use this when the application
+    /// must be able to bind the same UDP port again immediately.
+    public func stopImmediately() {
+        setStatus("Offline")
+        if DispatchQueue.getSpecific(key: queueKey) != nil {
+            forceShutdownNetwork()
+        } else {
+            queue.sync { forceShutdownNetwork() }
+        }
+    }
+
     public func drainCommands() -> [MultiplayerCommand] {
         lock.lock()
         defer { lock.unlock() }
@@ -768,5 +779,13 @@ public final class MultiplayerSession {
             ownsRuntime = false
             ENetRuntime.release()
         }
+    }
+
+    private func forceShutdownNetwork() {
+        guard running || ownsRuntime else { return }
+        if let serverPeer { enet_peer_disconnect_now(serverPeer, 0) }
+        for state in peers.values { enet_peer_disconnect_now(state.peer, 0) }
+        stopping = true
+        shutDownNetwork()
     }
 }

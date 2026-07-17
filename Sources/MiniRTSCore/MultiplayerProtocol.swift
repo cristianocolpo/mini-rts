@@ -20,7 +20,11 @@ public enum MultiplayerProtocol {
     public static let maxUnitUpgradeLevel = 3
     public static let maxBuildingGarrison = 32
     public static let maxProductionQueue = 5
-    public static let maxMapCells = 192 * 192
+    public static let mapGridSize = 192
+    public static let maxMapCells = mapGridSize * mapGridSize
+    public static let visibilityUnseen: UInt8 = 0
+    public static let visibilityExplored: UInt8 = 1
+    public static let visibilityVisible: UInt8 = 2
     public static let terrainHalf: Float = 96
     public static let maxWorldHeight: Float = 128
     public static let maxFrame = 1_000_000_000
@@ -227,6 +231,9 @@ public struct MultiplayerUnitState: Codable, Equatable, Sendable {
     public var garrisonedIn: Int
     public var garrisonTarget: Int
     public var constructionTarget: Int
+    public var workBuilding: Int?
+    public var facing: Float?
+    public var workAnimation: Int?
 
     public init(
         x: Float,
@@ -249,7 +256,10 @@ public struct MultiplayerUnitState: Codable, Equatable, Sendable {
         returningResource: Bool,
         garrisonedIn: Int,
         garrisonTarget: Int,
-        constructionTarget: Int
+        constructionTarget: Int,
+        workBuilding: Int? = nil,
+        facing: Float? = nil,
+        workAnimation: Int? = nil
     ) {
         self.x = x
         self.y = y
@@ -272,6 +282,9 @@ public struct MultiplayerUnitState: Codable, Equatable, Sendable {
         self.garrisonedIn = garrisonedIn
         self.garrisonTarget = garrisonTarget
         self.constructionTarget = constructionTarget
+        self.workBuilding = workBuilding
+        self.facing = facing
+        self.workAnimation = workAnimation
     }
 
     fileprivate func validationError(
@@ -280,8 +293,12 @@ public struct MultiplayerUnitState: Codable, Equatable, Sendable {
         resourceCount: Int
     ) -> MultiplayerProtocolError? {
         let floats = [("unit.x", x), ("unit.y", y), ("unit.z", z), ("unit.health", health)]
+            + (facing.map { [("unit.facing", $0)] } ?? [])
         if let invalid = floats.first(where: { !$0.1.isFinite }) {
             return .invalidSnapshotValue(invalid.0)
+        }
+        if let facing, abs(facing) > 10_000 {
+            return .invalidSnapshotValue("unit.facing")
         }
         guard validWorldPosition(x: x, y: y, z: z) else {
             return .invalidSnapshotValue("unit.position")
@@ -299,7 +316,8 @@ public struct MultiplayerUnitState: Codable, Equatable, Sendable {
               validOptionalIndex(resourceTarget, count: resourceCount),
               validOptionalIndex(garrisonedIn, count: buildingCount),
               validOptionalIndex(garrisonTarget, count: buildingCount),
-              validOptionalIndex(constructionTarget, count: buildingCount) else {
+              validOptionalIndex(constructionTarget, count: buildingCount),
+              workBuilding.map({ validOptionalIndex($0, count: buildingCount) }) ?? true else {
             return .invalidSnapshotValue("unit.target")
         }
         guard validOptionalIndex(goal, count: MultiplayerProtocol.maxMapCells),
@@ -307,7 +325,8 @@ public struct MultiplayerUnitState: Codable, Equatable, Sendable {
               validOptionalIndex(patrolEnd, count: MultiplayerProtocol.maxMapCells),
               (MultiplayerProtocol.minimumUnitOrder...MultiplayerProtocol.maxFrame).contains(order),
               (0...MultiplayerProtocol.maxResourceAmount).contains(carrying),
-              carryingKind == -1 || (0..<MultiplayerProtocol.maxResourceKinds).contains(carryingKind) else {
+              carryingKind == -1 || (0..<MultiplayerProtocol.maxResourceKinds).contains(carryingKind),
+              workAnimation.map({ (0...GameUnitWorkAnimation.woodcut.rawValue).contains($0) }) ?? true else {
             return .invalidSnapshotValue("unit.order")
         }
         return nil
@@ -443,6 +462,10 @@ public struct MultiplayerSnapshot: Codable, Equatable, Sendable {
     public var unitUpgradeLevels: [Int]
     public var populationCap: Int
     public var resources: [MultiplayerResourceState]
+    public var visibilityViewerFaction: Int
+    public var visibilityWidth: Int
+    public var visibilityHeight: Int
+    public var visibility: [UInt8]
 
     public init(
         frame: Int,
@@ -455,7 +478,11 @@ public struct MultiplayerSnapshot: Codable, Equatable, Sendable {
         factionTeams: [Int],
         unitUpgradeLevels: [Int],
         populationCap: Int,
-        resources: [MultiplayerResourceState] = []
+        resources: [MultiplayerResourceState] = [],
+        visibilityViewerFaction: Int = -1,
+        visibilityWidth: Int = 0,
+        visibilityHeight: Int = 0,
+        visibility: [UInt8] = []
     ) {
         self.frame = frame
         self.units = units
@@ -468,6 +495,49 @@ public struct MultiplayerSnapshot: Codable, Equatable, Sendable {
         self.unitUpgradeLevels = unitUpgradeLevels
         self.populationCap = populationCap
         self.resources = resources
+        self.visibilityViewerFaction = visibilityViewerFaction
+        self.visibilityWidth = visibilityWidth
+        self.visibilityHeight = visibilityHeight
+        self.visibility = visibility
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case frame
+        case units
+        case buildings
+        case resourceAmounts
+        case resourceStock
+        case factionResourceStock
+        case factionPopulationCaps
+        case factionTeams
+        case unitUpgradeLevels
+        case populationCap
+        case resources
+        case visibilityViewerFaction
+        case visibilityWidth
+        case visibilityHeight
+        case visibility
+    }
+
+    public init(from decoder: Decoder) throws {
+        let values = try decoder.container(keyedBy: CodingKeys.self)
+        frame = try values.decode(Int.self, forKey: .frame)
+        units = try values.decode([MultiplayerUnitState].self, forKey: .units)
+        buildings = try values.decode([MultiplayerBuildingState].self, forKey: .buildings)
+        resourceAmounts = try values.decode([Int].self, forKey: .resourceAmounts)
+        resourceStock = try values.decode([Int].self, forKey: .resourceStock)
+        factionResourceStock = try values.decode([[Int]].self, forKey: .factionResourceStock)
+        factionPopulationCaps = try values.decode([Int].self, forKey: .factionPopulationCaps)
+        factionTeams = try values.decode([Int].self, forKey: .factionTeams)
+        unitUpgradeLevels = try values.decode([Int].self, forKey: .unitUpgradeLevels)
+        populationCap = try values.decode(Int.self, forKey: .populationCap)
+        resources = try values.decodeIfPresent([MultiplayerResourceState].self, forKey: .resources) ?? []
+        visibilityViewerFaction = try values.decodeIfPresent(
+            Int.self, forKey: .visibilityViewerFaction
+        ) ?? -1
+        visibilityWidth = try values.decodeIfPresent(Int.self, forKey: .visibilityWidth) ?? 0
+        visibilityHeight = try values.decodeIfPresent(Int.self, forKey: .visibilityHeight) ?? 0
+        visibility = try values.decodeIfPresent([UInt8].self, forKey: .visibility) ?? []
     }
 
     public var validationError: MultiplayerProtocolError? {
@@ -480,6 +550,7 @@ public struct MultiplayerSnapshot: Codable, Equatable, Sendable {
         if resources.count > MultiplayerProtocol.maxSnapshotResources {
             return .tooManySnapshotResources(resources.count)
         }
+        if let visibilityError { return visibilityError }
         let resourceCount = resources.isEmpty ? resourceAmounts.count : resources.count
         if resourceAmounts.count > MultiplayerProtocol.maxSnapshotResources {
             return .tooManySnapshotValues(field: "resourceAmounts", count: resourceAmounts.count)
@@ -524,6 +595,35 @@ public struct MultiplayerSnapshot: Codable, Equatable, Sendable {
             if let error = building.validationError(unitCount: units.count) { return error }
         }
         if let error = resources.lazy.compactMap(\.validationError).first { return error }
+        return nil
+    }
+
+    private var visibilityError: MultiplayerProtocolError? {
+        if visibility.isEmpty {
+            guard visibilityViewerFaction == -1, visibilityWidth == 0, visibilityHeight == 0 else {
+                return .invalidSnapshotValue("visibility.empty")
+            }
+            return nil
+        }
+        guard visibilityViewerFaction >= 0,
+              visibilityViewerFaction < MultiplayerProtocol.maxSnapshotFactions else {
+            return .invalidSnapshotValue("visibility.viewerFaction")
+        }
+        guard visibilityWidth == MultiplayerProtocol.mapGridSize,
+              visibilityHeight == MultiplayerProtocol.mapGridSize,
+              visibilityWidth == GameRules.gridSize,
+              visibilityHeight == GameRules.gridSize else {
+            return .invalidSnapshotValue("visibility.dimensions")
+        }
+        if visibility.count > MultiplayerProtocol.maxMapCells {
+            return .tooManySnapshotValues(field: "visibility", count: visibility.count)
+        }
+        guard visibility.count == visibilityWidth * visibilityHeight else {
+            return .invalidSnapshotValue("visibility.count")
+        }
+        guard visibility.allSatisfy({ $0 <= MultiplayerProtocol.visibilityVisible }) else {
+            return .invalidSnapshotValue("visibility.value")
+        }
         return nil
     }
 

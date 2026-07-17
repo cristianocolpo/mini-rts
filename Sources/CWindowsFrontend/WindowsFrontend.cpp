@@ -1,10 +1,15 @@
 #include "WindowsFrontend.h"
 
 #include <algorithm>
+#include <array>
 #include <climits>
 #include <cmath>
 #include <cstring>
+#include <cwchar>
+#include <cwctype>
+#include <deque>
 #include <string>
+#include <utility>
 #include <vector>
 
 #if defined(_WIN32)
@@ -24,16 +29,39 @@
 #include <dxgi.h>
 #include <DirectXMath.h>
 
+#include "WindowsAssets.h"
+
 #pragma comment(lib, "d3d11.lib")
 #pragma comment(lib, "d3dcompiler.lib")
 #pragma comment(lib, "dxgi.lib")
+#pragma comment(lib, "gdi32.lib")
 #pragma comment(lib, "user32.lib")
 
 namespace {
 
 constexpr float kTerrainHalf = 96.0f;
+constexpr int32_t kMapGridSize = 192;
+constexpr int32_t kMapCellCount = kMapGridSize * kMapGridSize;
+constexpr int32_t kTerrainSampleStep = 2;
 constexpr int32_t kMaximumVisualCount = 100000;
+constexpr size_t kMaximumFrontendEvents = 1024;
+constexpr int32_t kMaximumHUDActions = 15;
 constexpr wchar_t kWindowClassName[] = L"MiniRTSWindowsFrontend";
+
+enum ControlID : int32_t {
+    kFactionCombo = 100,
+    kDifficultyCombo = 101,
+    kHostEdit = 102,
+    kPortEdit = 103,
+    kNewGameButton = 110,
+    kHostGameButton = 111,
+    kJoinGameButton = 112,
+    kQuitGameButton = 113,
+    kMatchMenuButton = 120,
+    kMatchQuitButton = 121,
+    kMinimapButton = 130,
+    kHUDButtonBase = 200
+};
 
 template <typename T>
 void releaseCOM(T *&value) {
@@ -50,28 +78,30 @@ struct Color {
     float a;
 };
 
-struct Vertex {
-    float x;
-    float y;
-    float z;
-    float normalX;
-    float normalY;
-    float normalZ;
-    float r;
-    float g;
-    float b;
-    float a;
-};
+using Vertex = MRTSAssetVertex;
 
 struct SceneConstants {
     DirectX::XMFLOAT4X4 viewProjection;
+    DirectX::XMFLOAT4X4 model;
+    DirectX::XMFLOAT4X4 normalTransform;
     DirectX::XMFLOAT4 lightDirection;
+    DirectX::XMFLOAT4 tint;
+    DirectX::XMFLOAT4 material;
 };
+
+static_assert(sizeof(SceneConstants) % 16 == 0, "D3D constant buffers require 16-byte alignment");
 
 struct Point3 {
     float x;
     float y;
     float z;
+};
+
+struct HUDActionsCopy {
+    int32_t actionID = MRTS_ACTION_NONE;
+    int32_t argument = 0;
+    bool enabled = false;
+    std::wstring label;
 };
 
 } // namespace
@@ -91,7 +121,13 @@ struct MRTSFrontend {
     ID3D11BlendState *blendState = nullptr;
     ID3D11DepthStencilState *depthState = nullptr;
     ID3D11RasterizerState *rasterizerState = nullptr;
+    ID3D11Buffer *mapTerrainBuffer = nullptr;
+    ID3D11Buffer *mapWaterBuffer = nullptr;
+    ID3D11Texture2D *visibilityTexture = nullptr;
+    ID3D11ShaderResourceView *visibilityTextureView = nullptr;
     size_t vertexCapacity = 0;
+    UINT mapTerrainVertexCount = 0;
+    UINT mapWaterVertexCount = 0;
     int32_t width = 1;
     int32_t height = 1;
     bool quitRequested = false;
@@ -119,9 +155,60 @@ struct MRTSFrontend {
     ULONGLONG lastCameraTick = 0;
     float clickWorldX = 0;
     float clickWorldZ = 0;
+    MRTSScreen screen = MRTS_SCREEN_GAME;
+    std::deque<MRTSFrontendEvent> events;
+    bool selecting = false;
+    POINT selectionStart{};
+    POINT selectionCurrent{};
+    HFONT uiFont = nullptr;
+    bool ownsUIFont = false;
+    HWND menuTitle = nullptr;
+    HWND factionLabel = nullptr;
+    HWND factionCombo = nullptr;
+    HWND difficultyLabel = nullptr;
+    HWND difficultyCombo = nullptr;
+    HWND hostLabel = nullptr;
+    HWND hostEdit = nullptr;
+    HWND portLabel = nullptr;
+    HWND portEdit = nullptr;
+    HWND newGameButton = nullptr;
+    HWND hostGameButton = nullptr;
+    HWND joinGameButton = nullptr;
+    HWND quitGameButton = nullptr;
+    HWND resourceBar = nullptr;
+    HWND statusLine = nullptr;
+    HWND selectionLine = nullptr;
+    HWND minimap = nullptr;
+    std::array<HWND, kMaximumHUDActions> hudButtons{};
+    HWND matchTitle = nullptr;
+    HWND matchMessage = nullptr;
+    HWND matchMenuButton = nullptr;
+    HWND matchQuitButton = nullptr;
+    int32_t menuFaction = 0;
+    int32_t menuDifficulty = 1;
+    int32_t menuPort = 7777;
+    std::string menuHost = "127.0.0.1";
+    std::array<int32_t, 4> hudResources{};
+    int32_t hudPopulation = 0;
+    int32_t hudPopulationCap = 0;
+    int32_t hudElapsedSeconds = 0;
+    int32_t hudSelectedCount = 0;
+    std::wstring hudStatus;
+    std::wstring hudNetwork;
+    std::wstring hudSelection;
+    std::wstring hudMessage;
+    std::vector<HUDActionsCopy> hudActions;
+    MRTSWindowsAssets assets;
     std::vector<MRTSUnitVisual> units;
     std::vector<MRTSBuildingVisual> buildings;
     std::vector<MRTSResourceVisual> resources;
+    std::vector<int8_t> terrainHeights;
+    std::vector<uint8_t> terrainWater;
+    std::vector<uint8_t> visibility;
+    std::vector<uint32_t> minimapBasePixels;
+    std::vector<uint32_t> minimapPixels;
+    bool minimapDirty = true;
+    bool minimapBackgroundDirty = true;
 };
 
 namespace {
@@ -130,18 +217,545 @@ float clampFloat(float value, float lower, float upper) {
     return std::max(lower, std::min(upper, value));
 }
 
+void invalidateMinimap(MRTSFrontend *frontend, bool background = false);
+
+std::wstring wideText(const char *text, const wchar_t *fallback, size_t maximumBytes) {
+    if (text == nullptr) {
+        return fallback;
+    }
+    size_t byteCount = 0;
+    while (byteCount < maximumBytes && text[byteCount] != '\0') {
+        ++byteCount;
+    }
+    if (byteCount == 0) {
+        return fallback;
+    }
+    while (byteCount > 0) {
+        int sourceLength = static_cast<int>(byteCount);
+        int length = MultiByteToWideChar(
+            CP_UTF8,
+            MB_ERR_INVALID_CHARS,
+            text,
+            sourceLength,
+            nullptr,
+            0
+        );
+        if (length > 0) {
+            std::wstring result(static_cast<size_t>(length), L'\0');
+            if (MultiByteToWideChar(
+                    CP_UTF8,
+                    MB_ERR_INVALID_CHARS,
+                    text,
+                    sourceLength,
+                    &result[0],
+                    length
+                ) == length) {
+                return result;
+            }
+        }
+        --byteCount;
+    }
+    return fallback;
+}
+
 std::wstring wideString(const char *text) {
-    if (text == nullptr || text[0] == '\0') {
-        return L"MiniRTS Windows";
+    return wideText(text, L"MiniRTS Windows", 512);
+}
+
+std::string utf8Text(const std::wstring &text, size_t maximumBytes) {
+    int sourceLength = static_cast<int>(std::min<size_t>(text.size(), INT_MAX));
+    while (sourceLength > 0) {
+        int length = WideCharToMultiByte(
+            CP_UTF8,
+            WC_ERR_INVALID_CHARS,
+            text.data(),
+            sourceLength,
+            nullptr,
+            0,
+            nullptr,
+            nullptr
+        );
+        if (length > 0 && static_cast<size_t>(length) <= maximumBytes) {
+            std::string result(static_cast<size_t>(length), '\0');
+            if (WideCharToMultiByte(
+                    CP_UTF8,
+                    WC_ERR_INVALID_CHARS,
+                    text.data(),
+                    sourceLength,
+                    &result[0],
+                    length,
+                    nullptr,
+                    nullptr
+                ) == length) {
+                return result;
+            }
+        }
+        --sourceLength;
     }
-    int length = MultiByteToWideChar(CP_UTF8, 0, text, -1, nullptr, 0);
-    if (length <= 1) {
-        return L"MiniRTS Windows";
+    return {};
+}
+
+MRTSFrontendEvent frontendEvent(int32_t kind, int32_t actionID = 0, int32_t argument = 0) {
+    MRTSFrontendEvent event{};
+    event.kind = kind;
+    event.actionID = actionID;
+    event.argument = argument;
+    return event;
+}
+
+void readModifiers(MRTSFrontendEvent &event) {
+    event.shiftDown = (GetKeyState(VK_SHIFT) & 0x8000) != 0 ? 1 : 0;
+    event.controlDown = (GetKeyState(VK_CONTROL) & 0x8000) != 0 ? 1 : 0;
+    event.altDown = (GetKeyState(VK_MENU) & 0x8000) != 0 ? 1 : 0;
+}
+
+void pushEvent(MRTSFrontend *frontend, const MRTSFrontendEvent &event) {
+    if (frontend->events.size() >= kMaximumFrontendEvents) {
+        bool terminal = event.kind == MRTS_EVENT_ESCAPE || event.kind == MRTS_EVENT_QUIT;
+        if (!terminal) {
+            return;
+        }
+        auto discardable = std::find_if(
+            frontend->events.begin(),
+            frontend->events.end(),
+            [](const MRTSFrontendEvent &queued) {
+                return queued.kind != MRTS_EVENT_ESCAPE && queued.kind != MRTS_EVENT_QUIT;
+            }
+        );
+        if (discardable != frontend->events.end()) {
+            frontend->events.erase(discardable);
+        } else if (std::any_of(
+                       frontend->events.begin(),
+                       frontend->events.end(),
+                       [&event](const MRTSFrontendEvent &queued) {
+                           return queued.kind == event.kind;
+                       }
+                   )) {
+            return;
+        } else {
+            frontend->events.pop_front();
+        }
     }
-    std::wstring result(static_cast<size_t>(length), L'\0');
-    MultiByteToWideChar(CP_UTF8, 0, text, -1, &result[0], length);
-    result.resize(static_cast<size_t>(length - 1));
-    return result;
+    frontend->events.push_back(event);
+}
+
+void pushAction(MRTSFrontend *frontend, int32_t kind, int32_t actionID, int32_t argument = 0) {
+    MRTSFrontendEvent event = frontendEvent(kind, actionID, argument);
+    readModifiers(event);
+    pushEvent(frontend, event);
+}
+
+HWND createChild(
+    MRTSFrontend *frontend,
+    DWORD extendedStyle,
+    const wchar_t *className,
+    const wchar_t *text,
+    DWORD style,
+    int32_t identifier
+) {
+    HWND control = CreateWindowExW(
+        extendedStyle,
+        className,
+        text,
+        WS_CHILD | style,
+        0,
+        0,
+        1,
+        1,
+        frontend->window,
+        reinterpret_cast<HMENU>(static_cast<INT_PTR>(identifier)),
+        GetModuleHandleW(nullptr),
+        nullptr
+    );
+    if (control != nullptr && frontend->uiFont != nullptr) {
+        SendMessageW(control, WM_SETFONT, reinterpret_cast<WPARAM>(frontend->uiFont), TRUE);
+    }
+    return control;
+}
+
+void addComboItem(HWND combo, const wchar_t *text) {
+    if (combo != nullptr) {
+        SendMessageW(combo, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(text));
+    }
+}
+
+void setControlText(HWND control, const std::wstring &text) {
+    if (control != nullptr) {
+        SetWindowTextW(control, text.c_str());
+    }
+}
+
+void showControl(HWND control, bool visible) {
+    if (control != nullptr) {
+        ShowWindow(control, visible ? SW_SHOW : SW_HIDE);
+    }
+}
+
+void moveControl(HWND control, int32_t x, int32_t y, int32_t width, int32_t height) {
+    if (control != nullptr) {
+        MoveWindow(control, x, y, std::max<int32_t>(1, width), std::max<int32_t>(1, height), TRUE);
+    }
+}
+
+std::wstring joinedText(const std::wstring &first, const std::wstring &second) {
+    if (first.empty()) {
+        return second;
+    }
+    if (second.empty()) {
+        return first;
+    }
+    return first + L"  ·  " + second;
+}
+
+void refreshHUDText(MRTSFrontend *frontend) {
+    int32_t minutes = std::max<int32_t>(0, frontend->hudElapsedSeconds) / 60;
+    int32_t seconds = std::max<int32_t>(0, frontend->hudElapsedSeconds) % 60;
+    std::wstring time = std::to_wstring(minutes) + (seconds < 10 ? L":0" : L":") +
+        std::to_wstring(seconds);
+    std::wstring resources =
+        L"Grano " + std::to_wstring(frontend->hudResources[0]) +
+        L"    Legname " + std::to_wstring(frontend->hudResources[1]) +
+        L"    Pietra " + std::to_wstring(frontend->hudResources[2]) +
+        L"    Argento " + std::to_wstring(frontend->hudResources[3]) +
+        L"    Popolazione " + std::to_wstring(frontend->hudPopulation) + L"/" +
+        std::to_wstring(frontend->hudPopulationCap) + L"    Tempo " + time;
+    setControlText(frontend->resourceBar, resources);
+    setControlText(frontend->statusLine, joinedText(frontend->hudStatus, frontend->hudNetwork));
+    std::wstring selected = L"Selezionati " + std::to_wstring(frontend->hudSelectedCount);
+    selected = joinedText(selected, frontend->hudSelection);
+    selected = joinedText(selected, frontend->hudMessage);
+    setControlText(frontend->selectionLine, selected);
+    setControlText(
+        frontend->matchMessage,
+        frontend->hudMessage.empty() ? joinedText(frontend->hudSelection, frontend->hudStatus) :
+            frontend->hudMessage
+    );
+}
+
+void refreshHUDButtons(MRTSFrontend *frontend) {
+    for (int32_t index = 0; index < kMaximumHUDActions; ++index) {
+        HWND button = frontend->hudButtons[static_cast<size_t>(index)];
+        bool available = static_cast<size_t>(index) < frontend->hudActions.size();
+        if (available) {
+            const HUDActionsCopy &action = frontend->hudActions[static_cast<size_t>(index)];
+            setControlText(button, action.label);
+            EnableWindow(button, action.enabled ? TRUE : FALSE);
+        } else if (button != nullptr) {
+            SetWindowTextW(button, L"");
+            EnableWindow(button, FALSE);
+        }
+        showControl(button, frontend->screen == MRTS_SCREEN_GAME && available);
+    }
+}
+
+void refreshControlVisibility(MRTSFrontend *frontend) {
+    bool menu = frontend->screen == MRTS_SCREEN_MENU;
+    bool game = frontend->screen == MRTS_SCREEN_GAME;
+    bool matchEnd = frontend->screen == MRTS_SCREEN_MATCH_END;
+    const HWND menuControls[] = {
+        frontend->menuTitle,
+        frontend->factionLabel,
+        frontend->factionCombo,
+        frontend->difficultyLabel,
+        frontend->difficultyCombo,
+        frontend->hostLabel,
+        frontend->hostEdit,
+        frontend->portLabel,
+        frontend->portEdit,
+        frontend->newGameButton,
+        frontend->hostGameButton,
+        frontend->joinGameButton,
+        frontend->quitGameButton
+    };
+    for (HWND control : menuControls) {
+        showControl(control, menu);
+    }
+    showControl(frontend->resourceBar, game);
+    showControl(frontend->statusLine, game);
+    showControl(frontend->selectionLine, game);
+    showControl(frontend->minimap, game);
+    showControl(frontend->matchTitle, matchEnd);
+    showControl(frontend->matchMessage, matchEnd);
+    showControl(frontend->matchMenuButton, matchEnd);
+    showControl(frontend->matchQuitButton, matchEnd);
+    refreshHUDButtons(frontend);
+}
+
+void layoutMenu(MRTSFrontend *frontend, int32_t width, int32_t height) {
+    int32_t menuWidth = std::min<int32_t>(480, width - 48);
+    int32_t menuX = (width - menuWidth) / 2;
+    int32_t menuY = std::max<int32_t>(24, (height - 500) / 2);
+    int32_t labelWidth = 128;
+    int32_t fieldX = menuX + labelWidth + 12;
+    int32_t fieldWidth = menuWidth - labelWidth - 12;
+    moveControl(frontend->menuTitle, menuX, menuY, menuWidth, 52);
+    moveControl(frontend->factionLabel, menuX, menuY + 72, labelWidth, 30);
+    moveControl(frontend->factionCombo, fieldX, menuY + 70, fieldWidth, 180);
+    moveControl(frontend->difficultyLabel, menuX, menuY + 116, labelWidth, 30);
+    moveControl(frontend->difficultyCombo, fieldX, menuY + 114, fieldWidth, 180);
+    moveControl(frontend->hostLabel, menuX, menuY + 160, labelWidth, 30);
+    moveControl(frontend->hostEdit, fieldX, menuY + 158, fieldWidth, 30);
+    moveControl(frontend->portLabel, menuX, menuY + 204, labelWidth, 30);
+    moveControl(frontend->portEdit, fieldX, menuY + 202, fieldWidth, 30);
+    int32_t gap = 10;
+    int32_t halfButton = (menuWidth - gap) / 2;
+    moveControl(frontend->newGameButton, menuX, menuY + 258, halfButton, 40);
+    moveControl(frontend->hostGameButton, menuX + halfButton + gap, menuY + 258, halfButton, 40);
+    moveControl(frontend->joinGameButton, menuX, menuY + 310, menuWidth, 40);
+    moveControl(frontend->quitGameButton, menuX, menuY + 374, menuWidth, 36);
+}
+
+void layoutHUD(MRTSFrontend *frontend, int32_t width, int32_t height) {
+    moveControl(frontend->resourceBar, 10, 10, width - 20, 32);
+    moveControl(frontend->statusLine, 10, 48, width - 20, 28);
+    constexpr int32_t columns = 5;
+    constexpr int32_t rows = 3;
+    constexpr int32_t buttonGap = 6;
+    constexpr int32_t buttonHeight = 34;
+    int32_t minimapSize = std::max<int32_t>(132, std::min<int32_t>(190, height / 4));
+    int32_t minimapX = width - minimapSize - 10;
+    int32_t minimapY = height - minimapSize - 12;
+    int32_t actionWidth = std::max<int32_t>(300, minimapX - 20);
+    int32_t buttonWidth = (actionWidth - buttonGap * (columns - 1)) / columns;
+    int32_t actionTop = height - rows * buttonHeight - (rows - 1) * buttonGap - 12;
+    moveControl(frontend->selectionLine, 10, actionTop - 36, actionWidth, 30);
+    moveControl(frontend->minimap, minimapX, minimapY, minimapSize, minimapSize);
+    for (int32_t index = 0; index < kMaximumHUDActions; ++index) {
+        int32_t row = index / columns;
+        int32_t column = index % columns;
+        moveControl(
+            frontend->hudButtons[static_cast<size_t>(index)],
+            10 + column * (buttonWidth + buttonGap),
+            actionTop + row * (buttonHeight + buttonGap),
+            buttonWidth,
+            buttonHeight
+        );
+    }
+}
+
+void layoutMatchEnd(MRTSFrontend *frontend, int32_t width, int32_t height) {
+    int32_t matchWidth = std::min<int32_t>(520, width - 48);
+    int32_t matchX = (width - matchWidth) / 2;
+    int32_t matchY = std::max<int32_t>(60, (height - 250) / 2);
+    moveControl(frontend->matchTitle, matchX, matchY, matchWidth, 54);
+    moveControl(frontend->matchMessage, matchX, matchY + 64, matchWidth, 60);
+    moveControl(frontend->matchMenuButton, matchX, matchY + 146, (matchWidth - 10) / 2, 40);
+    moveControl(
+        frontend->matchQuitButton,
+        matchX + (matchWidth - 10) / 2 + 10,
+        matchY + 146,
+        (matchWidth - 10) / 2,
+        40
+    );
+}
+
+void layoutControls(MRTSFrontend *frontend) {
+    int32_t width = std::max<int32_t>(640, frontend->width);
+    int32_t height = std::max<int32_t>(480, frontend->height);
+    layoutMenu(frontend, width, height);
+    layoutHUD(frontend, width, height);
+    layoutMatchEnd(frontend, width, height);
+}
+
+void createUIFont(MRTSFrontend *frontend) {
+    frontend->uiFont = CreateFontW(
+        -19,
+        0,
+        0,
+        0,
+        FW_NORMAL,
+        FALSE,
+        FALSE,
+        FALSE,
+        DEFAULT_CHARSET,
+        OUT_DEFAULT_PRECIS,
+        CLIP_DEFAULT_PRECIS,
+        CLEARTYPE_QUALITY,
+        DEFAULT_PITCH | FF_DONTCARE,
+        L"Segoe UI"
+    );
+    frontend->ownsUIFont = frontend->uiFont != nullptr;
+    if (frontend->uiFont == nullptr) {
+        frontend->uiFont = static_cast<HFONT>(GetStockObject(DEFAULT_GUI_FONT));
+    }
+}
+
+void createMenuControls(MRTSFrontend *frontend) {
+    frontend->menuTitle = createChild(frontend, 0, L"STATIC", L"DIADOCHI RTS", SS_CENTER | SS_CENTERIMAGE, 0);
+    frontend->factionLabel = createChild(frontend, 0, L"STATIC", L"Fazione", SS_LEFT | SS_CENTERIMAGE, 0);
+    frontend->factionCombo = createChild(
+        frontend,
+        0,
+        L"COMBOBOX",
+        L"",
+        WS_TABSTOP | CBS_DROPDOWNLIST | WS_VSCROLL,
+        kFactionCombo
+    );
+    addComboItem(frontend->factionCombo, L"Seleucidi");
+    addComboItem(frontend->factionCombo, L"Tolemaici");
+    addComboItem(frontend->factionCombo, L"Macedoni");
+    addComboItem(frontend->factionCombo, L"Pergamo");
+    SendMessageW(frontend->factionCombo, CB_SETCURSEL, frontend->menuFaction, 0);
+    frontend->difficultyLabel = createChild(frontend, 0, L"STATIC", L"Difficoltà IA", SS_LEFT | SS_CENTERIMAGE, 0);
+    frontend->difficultyCombo = createChild(
+        frontend,
+        0,
+        L"COMBOBOX",
+        L"",
+        WS_TABSTOP | CBS_DROPDOWNLIST | WS_VSCROLL,
+        kDifficultyCombo
+    );
+    addComboItem(frontend->difficultyCombo, L"Facile");
+    addComboItem(frontend->difficultyCombo, L"Media");
+    addComboItem(frontend->difficultyCombo, L"Difficile");
+    addComboItem(frontend->difficultyCombo, L"Molto difficile");
+    SendMessageW(frontend->difficultyCombo, CB_SETCURSEL, frontend->menuDifficulty, 0);
+    frontend->hostLabel = createChild(frontend, 0, L"STATIC", L"Host", SS_LEFT | SS_CENTERIMAGE, 0);
+    frontend->hostEdit = createChild(
+        frontend,
+        WS_EX_CLIENTEDGE,
+        L"EDIT",
+        L"127.0.0.1",
+        WS_TABSTOP | ES_AUTOHSCROLL,
+        kHostEdit
+    );
+    SendMessageW(frontend->hostEdit, EM_SETLIMITTEXT, 255, 0);
+    frontend->portLabel = createChild(frontend, 0, L"STATIC", L"Porta UDP", SS_LEFT | SS_CENTERIMAGE, 0);
+    frontend->portEdit = createChild(
+        frontend,
+        WS_EX_CLIENTEDGE,
+        L"EDIT",
+        L"7777",
+        WS_TABSTOP | ES_AUTOHSCROLL | ES_NUMBER,
+        kPortEdit
+    );
+    SendMessageW(frontend->portEdit, EM_SETLIMITTEXT, 5, 0);
+    frontend->newGameButton = createChild(frontend, 0, L"BUTTON", L"Nuova partita", WS_TABSTOP | BS_PUSHBUTTON, kNewGameButton);
+    frontend->hostGameButton = createChild(frontend, 0, L"BUTTON", L"Ospita", WS_TABSTOP | BS_PUSHBUTTON, kHostGameButton);
+    frontend->joinGameButton = createChild(frontend, 0, L"BUTTON", L"Entra", WS_TABSTOP | BS_DEFPUSHBUTTON, kJoinGameButton);
+    frontend->quitGameButton = createChild(frontend, 0, L"BUTTON", L"Esci", WS_TABSTOP | BS_PUSHBUTTON, kQuitGameButton);
+}
+
+void createHUDControls(MRTSFrontend *frontend) {
+    frontend->resourceBar = createChild(frontend, WS_EX_CLIENTEDGE, L"STATIC", L"", SS_LEFT | SS_CENTERIMAGE, 0);
+    frontend->statusLine = createChild(frontend, WS_EX_CLIENTEDGE, L"STATIC", L"", SS_LEFT | SS_CENTERIMAGE, 0);
+    frontend->selectionLine = createChild(frontend, WS_EX_CLIENTEDGE, L"STATIC", L"", SS_LEFT | SS_CENTERIMAGE, 0);
+    frontend->minimap = createChild(
+        frontend,
+        WS_EX_CLIENTEDGE,
+        L"BUTTON",
+        L"",
+        WS_TABSTOP | BS_OWNERDRAW | BS_NOTIFY,
+        kMinimapButton
+    );
+    for (int32_t index = 0; index < kMaximumHUDActions; ++index) {
+        frontend->hudButtons[static_cast<size_t>(index)] = createChild(
+            frontend,
+            0,
+            L"BUTTON",
+            L"",
+            WS_TABSTOP | BS_PUSHBUTTON,
+            kHUDButtonBase + index
+        );
+    }
+}
+
+void createMatchEndControls(MRTSFrontend *frontend) {
+    frontend->matchTitle = createChild(frontend, 0, L"STATIC", L"PARTITA CONCLUSA", SS_CENTER | SS_CENTERIMAGE, 0);
+    frontend->matchMessage = createChild(frontend, WS_EX_CLIENTEDGE, L"STATIC", L"", SS_CENTER | SS_CENTERIMAGE, 0);
+    frontend->matchMenuButton = createChild(frontend, 0, L"BUTTON", L"Menu principale", WS_TABSTOP | BS_PUSHBUTTON, kMatchMenuButton);
+    frontend->matchQuitButton = createChild(frontend, 0, L"BUTTON", L"Esci", WS_TABSTOP | BS_PUSHBUTTON, kMatchQuitButton);
+}
+
+void createControls(MRTSFrontend *frontend) {
+    createUIFont(frontend);
+    createMenuControls(frontend);
+    createHUDControls(frontend);
+    createMatchEndControls(frontend);
+    refreshHUDText(frontend);
+    layoutControls(frontend);
+    refreshControlVisibility(frontend);
+}
+
+void releaseControls(MRTSFrontend *frontend) {
+    if (frontend->ownsUIFont && frontend->uiFont != nullptr) {
+        DeleteObject(frontend->uiFont);
+    }
+    frontend->uiFont = nullptr;
+    frontend->ownsUIFont = false;
+}
+
+std::wstring trimmedHost(HWND edit) {
+    if (edit == nullptr || IsWindow(edit) == FALSE) {
+        return L"127.0.0.1";
+    }
+    int32_t length = std::max<int32_t>(0, std::min<int32_t>(255, GetWindowTextLengthW(edit)));
+    std::vector<wchar_t> buffer(static_cast<size_t>(length) + 1, L'\0');
+    GetWindowTextW(edit, buffer.data(), length + 1);
+    std::wstring host(buffer.data());
+    size_t first = 0;
+    while (first < host.size() && std::iswspace(host[first]) != 0) {
+        ++first;
+    }
+    size_t last = host.size();
+    while (last > first && std::iswspace(host[last - 1]) != 0) {
+        --last;
+    }
+    host = host.substr(first, last - first);
+    bool valid = !host.empty();
+    for (wchar_t character : host) {
+        if (character < 33 || character == 127) {
+            valid = false;
+            break;
+        }
+    }
+    return valid ? host : L"127.0.0.1";
+}
+
+int32_t readPort(HWND edit, int32_t fallback) {
+    wchar_t text[8]{};
+    constexpr int32_t textCapacity = static_cast<int32_t>(sizeof(text) / sizeof(text[0]));
+    if (edit == nullptr || IsWindow(edit) == FALSE ||
+        GetWindowTextW(edit, text, textCapacity) <= 0) {
+        return fallback;
+    }
+    wchar_t *end = nullptr;
+    long value = std::wcstol(text, &end, 10);
+    if (end == text || end == nullptr || *end != L'\0' || value < 1 || value > 65535) {
+        return fallback;
+    }
+    return static_cast<int32_t>(value);
+}
+
+void captureMenuSettings(MRTSFrontend *frontend) {
+    if (frontend->window == nullptr || IsWindow(frontend->window) == FALSE) {
+        return;
+    }
+    bool hasFaction = frontend->factionCombo != nullptr && IsWindow(frontend->factionCombo) != FALSE;
+    bool hasDifficulty = frontend->difficultyCombo != nullptr &&
+        IsWindow(frontend->difficultyCombo) != FALSE;
+    LRESULT faction = hasFaction ? SendMessageW(frontend->factionCombo, CB_GETCURSEL, 0, 0) : CB_ERR;
+    LRESULT difficulty = hasDifficulty ?
+        SendMessageW(frontend->difficultyCombo, CB_GETCURSEL, 0, 0) : CB_ERR;
+    if (faction >= 0 && faction < 4) {
+        frontend->menuFaction = static_cast<int32_t>(faction);
+    }
+    if (difficulty >= 0 && difficulty < 4) {
+        frontend->menuDifficulty = static_cast<int32_t>(difficulty);
+    }
+    frontend->menuPort = readPort(frontend->portEdit, frontend->menuPort);
+    frontend->menuHost = utf8Text(trimmedHost(frontend->hostEdit), 255);
+    if (frontend->menuHost.empty()) {
+        frontend->menuHost = "127.0.0.1";
+    }
+    std::wstring normalizedHost = wideText(frontend->menuHost.c_str(), L"127.0.0.1", 255);
+    std::wstring normalizedPort = std::to_wstring(frontend->menuPort);
+    if (frontend->hostEdit != nullptr) {
+        SetWindowTextW(frontend->hostEdit, normalizedHost.c_str());
+    }
+    if (frontend->portEdit != nullptr) {
+        SetWindowTextW(frontend->portEdit, normalizedPort.c_str());
+    }
 }
 
 void releaseRenderTarget(MRTSFrontend *frontend) {
@@ -192,6 +806,8 @@ bool createRenderTarget(MRTSFrontend *frontend) {
 void resizeRenderTarget(MRTSFrontend *frontend, int32_t width, int32_t height) {
     frontend->width = std::max<int32_t>(1, width);
     frontend->height = std::max<int32_t>(1, height);
+    layoutControls(frontend);
+    invalidateMinimap(frontend);
     if (frontend->swapChain == nullptr || frontend->context == nullptr || width <= 0 || height <= 0) {
         return;
     }
@@ -256,17 +872,115 @@ bool screenToWorld(MRTSFrontend *frontend, float pixelX, float pixelY, float &wo
     return true;
 }
 
-void recordClick(MRTSFrontend *frontend, LPARAM coordinates, bool left) {
-    RECT bounds{};
-    GetClientRect(frontend->window, &bounds);
-    float width = static_cast<float>(std::max<LONG>(1, bounds.right - bounds.left));
-    float height = static_cast<float>(std::max<LONG>(1, bounds.bottom - bounds.top));
-    float x = clampFloat(static_cast<float>(GET_X_LPARAM(coordinates)), 0, width);
-    float y = clampFloat(static_cast<float>(GET_Y_LPARAM(coordinates)), 0, height);
-    screenToWorld(frontend, x, y, frontend->clickWorldX, frontend->clickWorldZ);
-    frontend->leftPressed = left;
-    frontend->rightPressed = !left;
-    frontend->shiftDown = (GetKeyState(VK_SHIFT) & 0x8000) != 0;
+bool worldToScreen(
+    MRTSFrontend *frontend,
+    float worldX,
+    float worldY,
+    float worldZ,
+    float &screenX,
+    float &screenY
+) {
+    using namespace DirectX;
+    XMVECTOR clip = XMVector4Transform(
+        XMVectorSet(worldX, worldY, worldZ, 1),
+        cameraViewProjection(frontend)
+    );
+    float clipW = XMVectorGetW(clip);
+    if (std::abs(clipW) < 0.0001f) {
+        return false;
+    }
+    float normalizedX = XMVectorGetX(clip) / clipW;
+    float normalizedY = XMVectorGetY(clip) / clipW;
+    float normalizedZ = XMVectorGetZ(clip) / clipW;
+    if (!std::isfinite(normalizedX) || !std::isfinite(normalizedY) || !std::isfinite(normalizedZ) ||
+        normalizedZ < 0 || normalizedZ > 1) {
+        return false;
+    }
+    screenX = (normalizedX + 1.0f) * 0.5f;
+    screenY = (1.0f - normalizedY) * 0.5f;
+    return true;
+}
+
+void normalizedScreenPoint(MRTSFrontend *frontend, POINT point, float &x, float &y) {
+    float width = static_cast<float>(std::max<int32_t>(1, frontend->width));
+    float height = static_cast<float>(std::max<int32_t>(1, frontend->height));
+    x = clampFloat(static_cast<float>(point.x) / width, 0, 1);
+    y = clampFloat(static_cast<float>(point.y) / height, 0, 1);
+}
+
+void beginSelection(MRTSFrontend *frontend, LPARAM coordinates) {
+    if (frontend->screen != MRTS_SCREEN_GAME) {
+        return;
+    }
+    SetFocus(frontend->window);
+    frontend->selectionStart = {GET_X_LPARAM(coordinates), GET_Y_LPARAM(coordinates)};
+    frontend->selectionCurrent = frontend->selectionStart;
+    frontend->selecting = true;
+    SetCapture(frontend->window);
+}
+
+void updateSelection(MRTSFrontend *frontend, LPARAM coordinates) {
+    if (frontend->selecting) {
+        frontend->selectionCurrent = {GET_X_LPARAM(coordinates), GET_Y_LPARAM(coordinates)};
+    }
+}
+
+void endSelection(MRTSFrontend *frontend, LPARAM coordinates) {
+    if (!frontend->selecting) {
+        return;
+    }
+    frontend->selectionCurrent = {GET_X_LPARAM(coordinates), GET_Y_LPARAM(coordinates)};
+    frontend->selecting = false;
+    if (GetCapture() == frontend->window) {
+        ReleaseCapture();
+    }
+    int64_t deltaX = static_cast<int64_t>(frontend->selectionCurrent.x) - frontend->selectionStart.x;
+    int64_t deltaY = static_cast<int64_t>(frontend->selectionCurrent.y) - frontend->selectionStart.y;
+    bool rectangle = deltaX * deltaX + deltaY * deltaY >= 36;
+    MRTSFrontendEvent event = frontendEvent(
+        rectangle ? MRTS_EVENT_SELECT_RECT : MRTS_EVENT_SELECT_POINT
+    );
+    normalizedScreenPoint(frontend, frontend->selectionStart, event.screenX0, event.screenY0);
+    normalizedScreenPoint(frontend, frontend->selectionCurrent, event.screenX1, event.screenY1);
+    readModifiers(event);
+    float pixelX = clampFloat(
+        static_cast<float>(frontend->selectionCurrent.x),
+        0,
+        static_cast<float>(frontend->width)
+    );
+    float pixelY = clampFloat(
+        static_cast<float>(frontend->selectionCurrent.y),
+        0,
+        static_cast<float>(frontend->height)
+    );
+    screenToWorld(frontend, pixelX, pixelY, event.worldX, event.worldZ);
+    frontend->clickWorldX = event.worldX;
+    frontend->clickWorldZ = event.worldZ;
+    frontend->leftPressed = true;
+    frontend->shiftDown = event.shiftDown != 0;
+    pushEvent(frontend, event);
+}
+
+void recordWorldCommand(MRTSFrontend *frontend, LPARAM coordinates) {
+    if (frontend->screen != MRTS_SCREEN_GAME) {
+        return;
+    }
+    POINT point{GET_X_LPARAM(coordinates), GET_Y_LPARAM(coordinates)};
+    float pixelX = clampFloat(static_cast<float>(point.x), 0, static_cast<float>(frontend->width));
+    float pixelY = clampFloat(static_cast<float>(point.y), 0, static_cast<float>(frontend->height));
+    MRTSFrontendEvent event = frontendEvent(MRTS_EVENT_WORLD_COMMAND);
+    normalizedScreenPoint(frontend, point, event.screenX0, event.screenY0);
+    event.screenX1 = event.screenX0;
+    event.screenY1 = event.screenY0;
+    readModifiers(event);
+    if (!screenToWorld(frontend, pixelX, pixelY, event.worldX, event.worldZ)) {
+        return;
+    }
+    frontend->clickWorldX = event.worldX;
+    frontend->clickWorldZ = event.worldZ;
+    frontend->rightPressed = true;
+    frontend->shiftDown = event.shiftDown != 0;
+    pushEvent(frontend, event);
 }
 
 bool setCameraKey(MRTSFrontend *frontend, WPARAM key, bool pressed) {
@@ -303,6 +1017,16 @@ void clearCameraKeys(MRTSFrontend *frontend) {
     frontend->cameraRotateRight = false;
 }
 
+void resetCamera(MRTSFrontend *frontend) {
+    clearCameraKeys(frontend);
+    frontend->cameraTargetX = -82.0f;
+    frontend->cameraTargetZ = -82.0f;
+    frontend->cameraYaw = 0.72f;
+    frontend->cameraSpan = 118.0f;
+    frontend->lastCameraTick = GetTickCount64();
+    invalidateMinimap(frontend);
+}
+
 void updateCamera(MRTSFrontend *frontend) {
     ULONGLONG currentTick = GetTickCount64();
     if (frontend->lastCameraTick == 0) {
@@ -315,6 +1039,9 @@ void updateCamera(MRTSFrontend *frontend) {
 
     float rotate = (frontend->cameraRotateRight ? 1.0f : 0.0f) -
         (frontend->cameraRotateLeft ? 1.0f : 0.0f);
+    float previousTargetX = frontend->cameraTargetX;
+    float previousTargetZ = frontend->cameraTargetZ;
+    float previousYaw = frontend->cameraYaw;
     frontend->cameraYaw += rotate * elapsed * 1.25f;
 
     float horizontal = (frontend->cameraRight ? 1.0f : 0.0f) -
@@ -338,6 +1065,355 @@ void updateCamera(MRTSFrontend *frontend) {
         frontend->cameraTargetX = clampFloat(frontend->cameraTargetX, -targetLimit, targetLimit);
         frontend->cameraTargetZ = clampFloat(frontend->cameraTargetZ, -targetLimit, targetLimit);
     }
+    if (frontend->cameraTargetX != previousTargetX || frontend->cameraTargetZ != previousTargetZ ||
+        frontend->cameraYaw != previousYaw) {
+        invalidateMinimap(frontend);
+    }
+}
+
+uint32_t minimapColor(uint8_t red, uint8_t green, uint8_t blue) {
+    return static_cast<uint32_t>(red) << 16 |
+        static_cast<uint32_t>(green) << 8 |
+        static_cast<uint32_t>(blue);
+}
+
+uint32_t shadeMinimapColor(uint32_t color, float shade) {
+    uint8_t red = static_cast<uint8_t>(static_cast<float>((color >> 16) & 0xff) * shade);
+    uint8_t green = static_cast<uint8_t>(static_cast<float>((color >> 8) & 0xff) * shade);
+    uint8_t blue = static_cast<uint8_t>(static_cast<float>(color & 0xff) * shade);
+    return minimapColor(red, green, blue);
+}
+
+void paintMinimapMarker(
+    MRTSFrontend *frontend,
+    float worldX,
+    float worldZ,
+    int32_t radius,
+    uint32_t color
+) {
+    int32_t centerX = static_cast<int32_t>(
+        clampFloat((worldX + kTerrainHalf) / (kTerrainHalf * 2), 0, 0.9999f) * kMapGridSize
+    );
+    int32_t centerZ = static_cast<int32_t>(
+        clampFloat((worldZ + kTerrainHalf) / (kTerrainHalf * 2), 0, 0.9999f) * kMapGridSize
+    );
+    for (int32_t z = centerZ - radius; z <= centerZ + radius; ++z) {
+        for (int32_t x = centerX - radius; x <= centerX + radius; ++x) {
+            if (x < 0 || x >= kMapGridSize || z < 0 || z >= kMapGridSize) {
+                continue;
+            }
+            frontend->minimapPixels[static_cast<size_t>(z * kMapGridSize + x)] = color;
+        }
+    }
+}
+
+void rebuildMinimapPixels(MRTSFrontend *frontend) {
+    if (frontend->minimapBackgroundDirty ||
+        frontend->minimapBasePixels.size() != static_cast<size_t>(kMapCellCount)) {
+        frontend->minimapBasePixels.assign(
+            static_cast<size_t>(kMapCellCount),
+            minimapColor(38, 65, 32)
+        );
+        bool hasTerrain = frontend->terrainHeights.size() == static_cast<size_t>(kMapCellCount) &&
+            frontend->terrainWater.size() == static_cast<size_t>(kMapCellCount);
+        bool hasVisibility = frontend->visibility.size() == static_cast<size_t>(kMapCellCount);
+        for (int32_t z = 0; z < kMapGridSize; ++z) {
+            for (int32_t x = 0; x < kMapGridSize; ++x) {
+                size_t cell = static_cast<size_t>(z * kMapGridSize + x);
+                uint32_t color;
+                if (hasTerrain && frontend->terrainWater[cell] != 0) {
+                    color = minimapColor(25, 83, 128);
+                } else if (hasTerrain) {
+                    int32_t height = frontend->terrainHeights[cell];
+                    int32_t variation = std::abs(x * 17 + z * 29) % 9;
+                    uint8_t red = static_cast<uint8_t>(std::max<int32_t>(30, std::min<int32_t>(104, 54 + height * 8 + variation)));
+                    uint8_t green = static_cast<uint8_t>(std::max<int32_t>(45, std::min<int32_t>(132, 79 + height * 7 + variation)));
+                    uint8_t blue = static_cast<uint8_t>(std::max<int32_t>(25, std::min<int32_t>(86, 39 + height * 5)));
+                    color = minimapColor(red, green, blue);
+                } else {
+                    int32_t variation = std::abs(x * 13 + z * 7) % 10;
+                    color = minimapColor(
+                        static_cast<uint8_t>(43 + variation),
+                        static_cast<uint8_t>(73 + variation),
+                        static_cast<uint8_t>(36 + variation / 2)
+                    );
+                }
+                if (hasVisibility) {
+                    uint8_t state = frontend->visibility[cell];
+                    color = state >= 2 ? color : shadeMinimapColor(color, state == 1 ? 0.42f : 0.08f);
+                }
+                frontend->minimapBasePixels[cell] = color;
+            }
+        }
+        frontend->minimapBackgroundDirty = false;
+    }
+    frontend->minimapPixels = frontend->minimapBasePixels;
+    for (const MRTSResourceVisual &resource : frontend->resources) {
+        if (resource.amount > 0) {
+            paintMinimapMarker(frontend, resource.x, resource.z, 1, minimapColor(222, 190, 70));
+        }
+    }
+    for (const MRTSBuildingVisual &building : frontend->buildings) {
+        if (building.health <= 0) {
+            continue;
+        }
+        uint32_t color = building.enemy != 0 ? minimapColor(217, 61, 48) : minimapColor(93, 164, 244);
+        paintMinimapMarker(frontend, building.x, building.z, 2, color);
+    }
+    for (const MRTSUnitVisual &unit : frontend->units) {
+        if (unit.health <= 0) {
+            continue;
+        }
+        uint32_t color = unit.selected != 0 ? minimapColor(255, 220, 74) :
+            (unit.enemy != 0 ? minimapColor(236, 68, 56) : minimapColor(112, 187, 255));
+        paintMinimapMarker(frontend, unit.x, unit.z, 1, color);
+    }
+    frontend->minimapDirty = false;
+}
+
+void invalidateMinimap(MRTSFrontend *frontend, bool background) {
+    if (frontend == nullptr) {
+        return;
+    }
+    frontend->minimapDirty = true;
+    frontend->minimapBackgroundDirty = frontend->minimapBackgroundDirty || background;
+    if (frontend->minimap != nullptr) {
+        InvalidateRect(frontend->minimap, nullptr, FALSE);
+    }
+}
+
+void drawMinimap(MRTSFrontend *frontend, const DRAWITEMSTRUCT *item) {
+    if (frontend == nullptr || item == nullptr || item->hDC == nullptr) {
+        return;
+    }
+    if (frontend->minimapDirty || frontend->minimapPixels.size() != kMapCellCount) {
+        rebuildMinimapPixels(frontend);
+    }
+    RECT bounds = item->rcItem;
+    FillRect(item->hDC, &bounds, static_cast<HBRUSH>(GetStockObject(BLACK_BRUSH)));
+    BITMAPINFO bitmap{};
+    bitmap.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
+    bitmap.bmiHeader.biWidth = kMapGridSize;
+    bitmap.bmiHeader.biHeight = -kMapGridSize;
+    bitmap.bmiHeader.biPlanes = 1;
+    bitmap.bmiHeader.biBitCount = 32;
+    bitmap.bmiHeader.biCompression = BI_RGB;
+    int32_t drawWidth = std::max<LONG>(1, bounds.right - bounds.left - 4);
+    int32_t drawHeight = std::max<LONG>(1, bounds.bottom - bounds.top - 4);
+    StretchDIBits(
+        item->hDC,
+        bounds.left + 2,
+        bounds.top + 2,
+        drawWidth,
+        drawHeight,
+        0,
+        0,
+        kMapGridSize,
+        kMapGridSize,
+        frontend->minimapPixels.data(),
+        &bitmap,
+        DIB_RGB_COLORS,
+        SRCCOPY
+    );
+    float aspect = static_cast<float>(std::max<int32_t>(1, frontend->width)) /
+        static_cast<float>(std::max<int32_t>(1, frontend->height));
+    float centerX = (frontend->cameraTargetX + kTerrainHalf) / (kTerrainHalf * 2);
+    float centerZ = (frontend->cameraTargetZ + kTerrainHalf) / (kTerrainHalf * 2);
+    float halfWidth = frontend->cameraSpan * aspect / (kTerrainHalf * 4);
+    float halfHeight = frontend->cameraSpan / (kTerrainHalf * 4);
+    RECT cameraRect{
+        bounds.left + 2 + static_cast<LONG>(clampFloat(centerX - halfWidth, 0, 1) * drawWidth),
+        bounds.top + 2 + static_cast<LONG>(clampFloat(centerZ - halfHeight, 0, 1) * drawHeight),
+        bounds.left + 2 + static_cast<LONG>(clampFloat(centerX + halfWidth, 0, 1) * drawWidth),
+        bounds.top + 2 + static_cast<LONG>(clampFloat(centerZ + halfHeight, 0, 1) * drawHeight)
+    };
+    HPEN pen = CreatePen(PS_SOLID, 1, RGB(255, 221, 83));
+    HGDIOBJ previousPen = SelectObject(item->hDC, pen);
+    HGDIOBJ previousBrush = SelectObject(item->hDC, GetStockObject(NULL_BRUSH));
+    Rectangle(item->hDC, cameraRect.left, cameraRect.top, cameraRect.right, cameraRect.bottom);
+    SelectObject(item->hDC, previousBrush);
+    SelectObject(item->hDC, previousPen);
+    DeleteObject(pen);
+    FrameRect(item->hDC, &bounds, static_cast<HBRUSH>(GetStockObject(DKGRAY_BRUSH)));
+}
+
+void moveCameraFromMinimap(MRTSFrontend *frontend) {
+    if (frontend->screen != MRTS_SCREEN_GAME || frontend->minimap == nullptr) {
+        return;
+    }
+    POINT cursor{};
+    RECT bounds{};
+    if (GetCursorPos(&cursor) == FALSE || ScreenToClient(frontend->minimap, &cursor) == FALSE ||
+        GetClientRect(frontend->minimap, &bounds) == FALSE) {
+        return;
+    }
+    float width = static_cast<float>(std::max<LONG>(1, bounds.right - bounds.left));
+    float height = static_cast<float>(std::max<LONG>(1, bounds.bottom - bounds.top));
+    float normalizedX = clampFloat(static_cast<float>(cursor.x) / width, 0, 1);
+    float normalizedZ = clampFloat(static_cast<float>(cursor.y) / height, 0, 1);
+    frontend->cameraTargetX = -kTerrainHalf + normalizedX * kTerrainHalf * 2;
+    frontend->cameraTargetZ = -kTerrainHalf + normalizedZ * kTerrainHalf * 2;
+    float targetLimit = kTerrainHalf - 2.0f;
+    frontend->cameraTargetX = clampFloat(frontend->cameraTargetX, -targetLimit, targetLimit);
+    frontend->cameraTargetZ = clampFloat(frontend->cameraTargetZ, -targetLimit, targetLimit);
+    SetFocus(frontend->window);
+    invalidateMinimap(frontend);
+}
+
+void drawSelectionFeedback(MRTSFrontend *frontend) {
+    if (!frontend->selecting || frontend->window == nullptr) {
+        return;
+    }
+    int32_t left = std::min<LONG>(frontend->selectionStart.x, frontend->selectionCurrent.x);
+    int32_t top = std::min<LONG>(frontend->selectionStart.y, frontend->selectionCurrent.y);
+    int32_t right = std::max<LONG>(frontend->selectionStart.x, frontend->selectionCurrent.x);
+    int32_t bottom = std::max<LONG>(frontend->selectionStart.y, frontend->selectionCurrent.y);
+    if (right - left < 3 && bottom - top < 3) {
+        return;
+    }
+    HDC deviceContext = GetDC(frontend->window);
+    if (deviceContext == nullptr) {
+        return;
+    }
+    HPEN pen = CreatePen(PS_SOLID, 2, RGB(255, 214, 64));
+    if (pen != nullptr) {
+        HGDIOBJ previousPen = SelectObject(deviceContext, pen);
+        HGDIOBJ previousBrush = SelectObject(deviceContext, GetStockObject(NULL_BRUSH));
+        Rectangle(deviceContext, left, top, right, bottom);
+        SelectObject(deviceContext, previousBrush);
+        SelectObject(deviceContext, previousPen);
+        DeleteObject(pen);
+    }
+    ReleaseDC(frontend->window, deviceContext);
+}
+
+void requestQuit(MRTSFrontend *frontend) {
+    if (frontend->quitRequested) {
+        return;
+    }
+    pushEvent(frontend, frontendEvent(MRTS_EVENT_QUIT));
+    frontend->quitRequested = true;
+    if (frontend->window != nullptr) {
+        DestroyWindow(frontend->window);
+    }
+}
+
+bool handleControlCommand(MRTSFrontend *frontend, WPARAM wParam) {
+    if (HIWORD(wParam) != BN_CLICKED) {
+        return false;
+    }
+    int32_t identifier = static_cast<int32_t>(LOWORD(wParam));
+    if (identifier == kMinimapButton) {
+        moveCameraFromMinimap(frontend);
+        return true;
+    }
+    int32_t menuAction = MRTS_ACTION_NONE;
+    if (identifier == kNewGameButton) {
+        menuAction = MRTS_ACTION_NEW_GAME;
+    } else if (identifier == kHostGameButton) {
+        menuAction = MRTS_ACTION_HOST_GAME;
+    } else if (identifier == kJoinGameButton) {
+        menuAction = MRTS_ACTION_JOIN_GAME;
+    } else if (identifier == kQuitGameButton) {
+        menuAction = MRTS_ACTION_QUIT_GAME;
+    }
+    if (menuAction != MRTS_ACTION_NONE) {
+        captureMenuSettings(frontend);
+        pushAction(frontend, MRTS_EVENT_MENU_ACTION, menuAction);
+        if (menuAction == MRTS_ACTION_QUIT_GAME) {
+            requestQuit(frontend);
+        }
+        return true;
+    }
+    if (identifier == kMatchMenuButton) {
+        pushAction(frontend, MRTS_EVENT_MENU_ACTION, MRTS_ACTION_RETURN_TO_MENU);
+        return true;
+    }
+    if (identifier == kMatchQuitButton) {
+        pushAction(frontend, MRTS_EVENT_MENU_ACTION, MRTS_ACTION_QUIT_GAME);
+        requestQuit(frontend);
+        return true;
+    }
+    int32_t actionIndex = identifier - kHUDButtonBase;
+    if (actionIndex < 0 || actionIndex >= kMaximumHUDActions ||
+        static_cast<size_t>(actionIndex) >= frontend->hudActions.size()) {
+        return false;
+    }
+    const HUDActionsCopy &action = frontend->hudActions[static_cast<size_t>(actionIndex)];
+    if (action.enabled) {
+        pushAction(frontend, MRTS_EVENT_HUD_ACTION, action.actionID, action.argument);
+    }
+    SetFocus(frontend->window);
+    return true;
+}
+
+bool handleKeyDown(MRTSFrontend *frontend, WPARAM key, LPARAM flags) {
+    if (frontend->screen == MRTS_SCREEN_GAME && setCameraKey(frontend, key, true)) {
+        return true;
+    }
+    if ((flags & (static_cast<LPARAM>(1) << 30)) != 0) {
+        return true;
+    }
+    if (key == VK_ESCAPE) {
+        frontend->escapePressed = true;
+        pushAction(frontend, MRTS_EVENT_ESCAPE, MRTS_ACTION_NONE);
+        return true;
+    }
+    if (frontend->screen != MRTS_SCREEN_GAME) {
+        return false;
+    }
+    if (key == 'A') {
+        pushAction(frontend, MRTS_EVENT_ACTION_MODE, MRTS_ACTION_ATTACK_MOVE);
+        return true;
+    }
+    if (key == 'P') {
+        pushAction(frontend, MRTS_EVENT_ACTION_MODE, MRTS_ACTION_PATROL);
+        return true;
+    }
+    if (key == 'S') {
+        frontend->stopPressed = true;
+        pushAction(frontend, MRTS_EVENT_HUD_ACTION, MRTS_ACTION_STOP);
+        return true;
+    }
+    if (key == 'H') {
+        frontend->holdPressed = true;
+        pushAction(frontend, MRTS_EVENT_HUD_ACTION, MRTS_ACTION_HOLD);
+        return true;
+    }
+    if (key >= '1' && key <= '4') {
+        int32_t kind = static_cast<int32_t>(key - '1');
+        frontend->productionKindPressed = kind;
+        frontend->shiftDown = (GetKeyState(VK_SHIFT) & 0x8000) != 0;
+        pushAction(
+            frontend,
+            MRTS_EVENT_HUD_ACTION,
+            frontend->shiftDown ? MRTS_ACTION_UNIT_UPGRADE : MRTS_ACTION_PRODUCE,
+            kind
+        );
+        return true;
+    }
+    if (key >= VK_F1 && key <= VK_F11) {
+        int32_t kind = static_cast<int32_t>(key - VK_F1);
+        frontend->buildKindPressed = kind;
+        pushAction(frontend, MRTS_EVENT_HUD_ACTION, MRTS_ACTION_BUILD, kind);
+        return true;
+    }
+    if (key == 'U') {
+        frontend->upgradePressed = true;
+        pushAction(frontend, MRTS_EVENT_HUD_ACTION, MRTS_ACTION_UPGRADE);
+        return true;
+    }
+    if (key == 'C') {
+        frontend->cancelQueuePressed = true;
+        pushAction(frontend, MRTS_EVENT_HUD_ACTION, MRTS_ACTION_CANCEL_QUEUE);
+        return true;
+    }
+    if (key == 'E') {
+        frontend->ejectPressed = true;
+        pushAction(frontend, MRTS_EVENT_HUD_ACTION, MRTS_ACTION_EJECT);
+        return true;
+    }
+    return false;
 }
 
 LRESULT CALLBACK windowProcedure(HWND window, UINT message, WPARAM wParam, LPARAM lParam) {
@@ -351,61 +1427,58 @@ LRESULT CALLBACK windowProcedure(HWND window, UINT message, WPARAM wParam, LPARA
         return DefWindowProcW(window, message, wParam, lParam);
     }
     switch (message) {
+    case WM_GETMINMAXINFO: {
+        auto *bounds = reinterpret_cast<MINMAXINFO *>(lParam);
+        RECT minimumClient{0, 0, 640, 480};
+        DWORD style = static_cast<DWORD>(GetWindowLongPtrW(window, GWL_STYLE));
+        DWORD extendedStyle = static_cast<DWORD>(GetWindowLongPtrW(window, GWL_EXSTYLE));
+        if (AdjustWindowRectEx(&minimumClient, style, FALSE, extendedStyle) != FALSE) {
+            bounds->ptMinTrackSize.x = minimumClient.right - minimumClient.left;
+            bounds->ptMinTrackSize.y = minimumClient.bottom - minimumClient.top;
+        }
+        return 0;
+    }
     case WM_SIZE:
         resizeRenderTarget(frontend, LOWORD(lParam), HIWORD(lParam));
         return 0;
     case WM_LBUTTONDOWN:
-        recordClick(frontend, lParam, true);
+        beginSelection(frontend, lParam);
+        return 0;
+    case WM_MOUSEMOVE:
+        updateSelection(frontend, lParam);
+        return 0;
+    case WM_LBUTTONUP:
+        endSelection(frontend, lParam);
         return 0;
     case WM_RBUTTONDOWN:
-        recordClick(frontend, lParam, false);
+        recordWorldCommand(frontend, lParam);
         return 0;
     case WM_MOUSEWHEEL: {
+        if (frontend->screen != MRTS_SCREEN_GAME) {
+            return 0;
+        }
         float wheelSteps = static_cast<float>(GET_WHEEL_DELTA_WPARAM(wParam)) /
             static_cast<float>(WHEEL_DELTA);
         frontend->cameraSpan *= std::pow(0.84f, wheelSteps);
         frontend->cameraSpan = clampFloat(frontend->cameraSpan, 34.0f, 190.0f);
+        invalidateMinimap(frontend);
         return 0;
     }
+    case WM_DRAWITEM: {
+        auto *item = reinterpret_cast<DRAWITEMSTRUCT *>(lParam);
+        if (item != nullptr && item->CtlID == kMinimapButton) {
+            drawMinimap(frontend, item);
+            return TRUE;
+        }
+        break;
+    }
     case WM_KEYDOWN:
-        if (setCameraKey(frontend, wParam, true)) {
+        if (handleKeyDown(frontend, wParam, lParam)) {
             return 0;
         }
-        if ((lParam & (static_cast<LPARAM>(1) << 30)) != 0) {
-            return 0;
-        }
-        if (wParam == VK_ESCAPE) {
-            frontend->escapePressed = true;
-            frontend->quitRequested = true;
-            return 0;
-        }
-        if (wParam == 'S') {
-            frontend->stopPressed = true;
-            return 0;
-        }
-        if (wParam == 'H') {
-            frontend->holdPressed = true;
-            return 0;
-        }
-        if (wParam >= '1' && wParam <= '4') {
-            frontend->productionKindPressed = static_cast<int32_t>(wParam - '1');
-            frontend->shiftDown = (GetKeyState(VK_SHIFT) & 0x8000) != 0;
-            return 0;
-        }
-        if (wParam >= VK_F1 && wParam <= VK_F11) {
-            frontend->buildKindPressed = static_cast<int32_t>(wParam - VK_F1);
-            return 0;
-        }
-        if (wParam == 'U') {
-            frontend->upgradePressed = true;
-            return 0;
-        }
-        if (wParam == 'C') {
-            frontend->cancelQueuePressed = true;
-            return 0;
-        }
-        if (wParam == 'E') {
-            frontend->ejectPressed = true;
+        break;
+    case WM_SYSKEYDOWN:
+        if (wParam == VK_F10 && handleKeyDown(frontend, wParam, lParam)) {
             return 0;
         }
         break;
@@ -414,12 +1487,26 @@ LRESULT CALLBACK windowProcedure(HWND window, UINT message, WPARAM wParam, LPARA
             return 0;
         }
         break;
+    case WM_SYSKEYUP:
+        if (wParam == VK_F10) {
+            return 0;
+        }
+        break;
+    case WM_COMMAND:
+        if (handleControlCommand(frontend, wParam)) {
+            return 0;
+        }
+        break;
+    case WM_CAPTURECHANGED:
+        if (reinterpret_cast<HWND>(lParam) != frontend->window) {
+            frontend->selecting = false;
+        }
+        return 0;
     case WM_KILLFOCUS:
         clearCameraKeys(frontend);
         return 0;
     case WM_CLOSE:
-        frontend->quitRequested = true;
-        DestroyWindow(window);
+        requestQuit(frontend);
         return 0;
     case WM_DESTROY:
         frontend->quitRequested = true;
@@ -451,14 +1538,15 @@ bool createWindow(MRTSFrontend *frontend, int32_t width, int32_t height, const c
     if (!registerWindowClass()) {
         return false;
     }
+    constexpr DWORD windowStyle = WS_OVERLAPPEDWINDOW | WS_CLIPCHILDREN;
     RECT bounds{0, 0, std::max<int32_t>(640, width), std::max<int32_t>(480, height)};
-    AdjustWindowRect(&bounds, WS_OVERLAPPEDWINDOW, FALSE);
+    AdjustWindowRect(&bounds, windowStyle, FALSE);
     std::wstring windowTitle = wideString(title);
     frontend->window = CreateWindowExW(
         0,
         kWindowClassName,
         windowTitle.c_str(),
-        WS_OVERLAPPEDWINDOW,
+        windowStyle,
         CW_USEDEFAULT,
         CW_USEDEFAULT,
         bounds.right - bounds.left,
@@ -471,6 +1559,7 @@ bool createWindow(MRTSFrontend *frontend, int32_t width, int32_t height, const c
     if (frontend->window == nullptr) {
         return false;
     }
+    createControls(frontend);
     ShowWindow(frontend->window, SW_SHOWDEFAULT);
     UpdateWindow(frontend->window);
     return true;
@@ -538,26 +1627,63 @@ bool createShaders(MRTSFrontend *frontend) {
     static const char shaderSource[] = R"hlsl(
         cbuffer SceneConstants : register(b0) {
             row_major float4x4 viewProjection;
+            row_major float4x4 model;
+            row_major float4x4 normalTransform;
             float4 lightDirection;
+            float4 tint;
+            float4 material;
         };
+        Texture2D diffuseTexture : register(t0);
+        Texture2D fogTexture : register(t1);
+        SamplerState diffuseSampler : register(s0);
         struct VertexInput {
             float3 position : POSITION;
             float3 normal : NORMAL;
             float4 color : COLOR;
+            float2 uv : TEXCOORD0;
         };
-        struct VertexOutput { float4 position : SV_POSITION; float4 color : COLOR; };
+        struct VertexOutput {
+            float4 position : SV_POSITION;
+            float4 color : COLOR;
+            float2 uv : TEXCOORD0;
+            float lighting : TEXCOORD1;
+            float3 worldPosition : TEXCOORD2;
+        };
         VertexOutput vertexMain(VertexInput input) {
             VertexOutput output;
-            output.position = mul(float4(input.position, 1.0), viewProjection);
-            float normalLength = dot(input.normal, input.normal);
-            float lighting = 1.0;
+            float4 worldPosition = mul(float4(input.position, 1.0), model);
+            output.position = mul(worldPosition, viewProjection);
+            float3 worldNormal = mul(float4(input.normal, 0.0), normalTransform).xyz;
+            float normalLength = dot(worldNormal, worldNormal);
+            output.lighting = 1.0;
             if (normalLength > 0.001) {
-                lighting = 0.48 + 0.52 * saturate(dot(normalize(input.normal), normalize(lightDirection.xyz)));
+                output.lighting = 0.48 + 0.52 * saturate(dot(normalize(worldNormal), normalize(lightDirection.xyz)));
             }
-            output.color = float4(input.color.rgb * lighting, input.color.a);
+            output.color = input.color;
+            output.uv = input.uv;
+            output.worldPosition = worldPosition.xyz;
             return output;
         }
-        float4 pixelMain(VertexOutput input) : SV_TARGET { return input.color; }
+        float4 pixelMain(VertexOutput input) : SV_TARGET {
+            float4 baseColor = input.color;
+            if (material.x > 0.5) {
+                float4 sampled = diffuseTexture.Sample(diffuseSampler, input.uv);
+                baseColor.rgb = sampled.rgb * lerp(input.color.rgb, float3(1.0, 1.0, 1.0), 0.72);
+                baseColor.a *= sampled.a;
+            }
+            float3 tintScale = lerp(
+                float3(1.0, 1.0, 1.0),
+                saturate(tint.rgb * 1.35),
+                saturate(material.y)
+            );
+            float fogShade = 1.0;
+            if (material.z > 0.5) {
+                float2 fogUV = clamp((input.worldPosition.xz + 96.0) / 192.0, 0.001, 0.999);
+                float visibilityValue = fogTexture.SampleLevel(diffuseSampler, fogUV, 0).r;
+                fogShade = visibilityValue < 0.25 ? 0.08 : (visibilityValue < 0.78 ? 0.43 : 1.0);
+            }
+            return float4(baseColor.rgb * tintScale * input.lighting * fogShade, baseColor.a * tint.a);
+        }
     )hlsl";
     ID3DBlob *vertexBytecode = nullptr;
     ID3DBlob *pixelBytecode = nullptr;
@@ -584,7 +1710,8 @@ bool createShaders(MRTSFrontend *frontend) {
     D3D11_INPUT_ELEMENT_DESC layout[] = {
         {"POSITION", 0, DXGI_FORMAT_R32G32B32_FLOAT, 0, 0, D3D11_INPUT_PER_VERTEX_DATA, 0},
         {"NORMAL", 0, DXGI_FORMAT_R32G32B32_FLOAT, 0, 12, D3D11_INPUT_PER_VERTEX_DATA, 0},
-        {"COLOR", 0, DXGI_FORMAT_R32G32B32A32_FLOAT, 0, 24, D3D11_INPUT_PER_VERTEX_DATA, 0}
+        {"COLOR", 0, DXGI_FORMAT_R32G32B32A32_FLOAT, 0, 24, D3D11_INPUT_PER_VERTEX_DATA, 0},
+        {"TEXCOORD", 0, DXGI_FORMAT_R32G32_FLOAT, 0, 40, D3D11_INPUT_PER_VERTEX_DATA, 0}
     };
     if (SUCCEEDED(result)) {
         result = frontend->device->CreateInputLayout(
@@ -648,6 +1775,7 @@ bool createGraphics(MRTSFrontend *frontend) {
     if (!createRenderTarget(frontend) || !createShaders(frontend) || !createRenderStates(frontend)) {
         return false;
     }
+    frontend->assets.load(frontend->device);
     return true;
 }
 
@@ -696,7 +1824,7 @@ Point3 normalized(Point3 value) {
     return {value.x / length, value.y / length, value.z / length};
 }
 
-Vertex vertex(Point3 position, Point3 normal, Color color) {
+Vertex vertex(Point3 position, Point3 normal, Color color, float u = 0, float v = 0) {
     return {
         position.x,
         position.y,
@@ -707,7 +1835,9 @@ Vertex vertex(Point3 position, Point3 normal, Color color) {
         color.r,
         color.g,
         color.b,
-        color.a
+        color.a,
+        u,
+        v
     };
 }
 
@@ -883,8 +2013,8 @@ Color factionColor(int32_t faction, bool enemy, float health) {
     };
     int32_t index = faction >= 0 ? faction % 4 : 0;
     Color result = colors[index];
-    if (enemy && faction <= 0) {
-        result = {0.86f, 0.22f, 0.18f, 1.0f};
+    if (enemy) {
+        result = {0.96f, 0.43f, 0.06f, 1.0f};
     }
     float brightness = 0.42f + 0.58f * clampFloat(health, 0.0f, 1.0f);
     result.r *= brightness;
@@ -904,7 +2034,236 @@ Color resourceColor(int32_t kind) {
     return colors[index];
 }
 
-void buildTerrain(std::vector<Vertex> &terrain) {
+float terrainCellHeight(const MRTSFrontend *frontend, int32_t x, int32_t z) {
+    x = std::max<int32_t>(0, std::min<int32_t>(kMapGridSize - 1, x));
+    z = std::max<int32_t>(0, std::min<int32_t>(kMapGridSize - 1, z));
+    size_t cell = static_cast<size_t>(z * kMapGridSize + x);
+    if (frontend->terrainWater[cell] != 0) {
+        return -0.22f;
+    }
+    return static_cast<float>(frontend->terrainHeights[cell]) * 0.28f;
+}
+
+float terrainCornerHeight(const MRTSFrontend *frontend, int32_t x, int32_t z) {
+    float total = 0;
+    int32_t count = 0;
+    for (int32_t sampleZ = z - 1; sampleZ <= z; ++sampleZ) {
+        for (int32_t sampleX = x - 1; sampleX <= x; ++sampleX) {
+            if (sampleX < 0 || sampleX >= kMapGridSize || sampleZ < 0 || sampleZ >= kMapGridSize) {
+                continue;
+            }
+            total += terrainCellHeight(frontend, sampleX, sampleZ);
+            ++count;
+        }
+    }
+    return count > 0 ? total / static_cast<float>(count) : 0;
+}
+
+void appendTerrainTriangle(
+    std::vector<Vertex> &vertices,
+    Point3 first,
+    Point3 second,
+    Point3 third,
+    Color color,
+    float firstU,
+    float firstV,
+    float secondU,
+    float secondV,
+    float thirdU,
+    float thirdV
+) {
+    Point3 normal = normalized(cross(subtract(second, first), subtract(third, first)));
+    vertices.push_back(vertex(first, normal, color, firstU, firstV));
+    vertices.push_back(vertex(second, normal, color, secondU, secondV));
+    vertices.push_back(vertex(third, normal, color, thirdU, thirdV));
+}
+
+bool createStaticMapBuffer(
+    MRTSFrontend *frontend,
+    const std::vector<Vertex> &vertices,
+    ID3D11Buffer *&buffer,
+    UINT &vertexCount
+) {
+    releaseCOM(buffer);
+    vertexCount = 0;
+    if (vertices.empty() || frontend->device == nullptr ||
+        vertices.size() > static_cast<size_t>(UINT_MAX) / sizeof(Vertex)) {
+        return vertices.empty();
+    }
+    D3D11_BUFFER_DESC description{};
+    description.ByteWidth = static_cast<UINT>(vertices.size() * sizeof(Vertex));
+    description.Usage = D3D11_USAGE_IMMUTABLE;
+    description.BindFlags = D3D11_BIND_VERTEX_BUFFER;
+    D3D11_SUBRESOURCE_DATA data{};
+    data.pSysMem = vertices.data();
+    if (FAILED(frontend->device->CreateBuffer(&description, &data, &buffer))) {
+        return false;
+    }
+    vertexCount = static_cast<UINT>(vertices.size());
+    return true;
+}
+
+void rebuildMapGeometry(MRTSFrontend *frontend) {
+    releaseCOM(frontend->mapTerrainBuffer);
+    releaseCOM(frontend->mapWaterBuffer);
+    frontend->mapTerrainVertexCount = 0;
+    frontend->mapWaterVertexCount = 0;
+    if (frontend->terrainHeights.size() != kMapCellCount ||
+        frontend->terrainWater.size() != kMapCellCount) {
+        return;
+    }
+    std::vector<Vertex> terrain;
+    std::vector<Vertex> water;
+    constexpr int32_t sampledWidth = kMapGridSize / kTerrainSampleStep;
+    terrain.reserve(static_cast<size_t>(sampledWidth * sampledWidth * 6));
+    water.reserve(static_cast<size_t>(sampledWidth * sampledWidth));
+    bool textured = frontend->assets.terrainTexture != nullptr && frontend->assets.sampler != nullptr;
+    for (int32_t z = 0; z < kMapGridSize; z += kTerrainSampleStep) {
+        for (int32_t x = 0; x < kMapGridSize; x += kTerrainSampleStep) {
+            int32_t x1 = std::min<int32_t>(kMapGridSize, x + kTerrainSampleStep);
+            int32_t z1 = std::min<int32_t>(kMapGridSize, z + kTerrainSampleStep);
+            Point3 first{
+                -kTerrainHalf + static_cast<float>(x),
+                terrainCornerHeight(frontend, x, z),
+                -kTerrainHalf + static_cast<float>(z)
+            };
+            Point3 second{
+                -kTerrainHalf + static_cast<float>(x1),
+                terrainCornerHeight(frontend, x1, z),
+                -kTerrainHalf + static_cast<float>(z)
+            };
+            Point3 third{
+                -kTerrainHalf + static_cast<float>(x1),
+                terrainCornerHeight(frontend, x1, z1),
+                -kTerrainHalf + static_cast<float>(z1)
+            };
+            Point3 fourth{
+                -kTerrainHalf + static_cast<float>(x),
+                terrainCornerHeight(frontend, x, z1),
+                -kTerrainHalf + static_cast<float>(z1)
+            };
+            int32_t centerCell = std::min<int32_t>(kMapCellCount - 1, (z + 1) * kMapGridSize + x + 1);
+            float heightTint = clampFloat(
+                static_cast<float>(frontend->terrainHeights[static_cast<size_t>(centerCell)]) * 0.025f,
+                -0.04f,
+                0.12f
+            );
+            int32_t variant = std::abs((x / kTerrainSampleStep) * 3 + z / kTerrainSampleStep) % 3;
+            Color color = textured ?
+                Color{0.79f + heightTint, 0.86f + heightTint, 0.73f + heightTint, 1.0f} :
+                Color{0.19f + 0.018f * variant + heightTint,
+                      0.31f + 0.016f * variant + heightTint,
+                      0.15f + heightTint * 0.55f,
+                      1.0f};
+            constexpr float uv0 = 0.004f;
+            constexpr float uv1 = 0.246f;
+            appendTerrainTriangle(
+                terrain, first, third, second, color,
+                uv0, uv0, uv1, uv1, uv1, uv0
+            );
+            appendTerrainTriangle(
+                terrain, first, fourth, third, color,
+                uv0, uv0, uv0, uv1, uv1, uv1
+            );
+
+            int32_t waterCells = 0;
+            for (int32_t cellZ = z; cellZ < z1; ++cellZ) {
+                for (int32_t cellX = x; cellX < x1; ++cellX) {
+                    size_t cell = static_cast<size_t>(cellZ * kMapGridSize + cellX);
+                    waterCells += frontend->terrainWater[cell] != 0 ? 1 : 0;
+                }
+            }
+            int32_t sampledCells = (x1 - x) * (z1 - z);
+            if (waterCells * 2 >= sampledCells) {
+                Color waterColor{0.10f, 0.40f, 0.68f, 0.78f};
+                Point3 waterFirst{first.x, 0.015f, first.z};
+                Point3 waterSecond{second.x, 0.015f, second.z};
+                Point3 waterThird{third.x, 0.015f, third.z};
+                Point3 waterFourth{fourth.x, 0.015f, fourth.z};
+                appendTriangle(water, waterFirst, waterThird, waterSecond, waterColor);
+                appendTriangle(water, waterFirst, waterFourth, waterThird, waterColor);
+            }
+        }
+    }
+    if (!createStaticMapBuffer(
+            frontend,
+            terrain,
+            frontend->mapTerrainBuffer,
+            frontend->mapTerrainVertexCount
+        )) {
+        frontend->terrainHeights.clear();
+        frontend->terrainWater.clear();
+        return;
+    }
+    createStaticMapBuffer(
+        frontend,
+        water,
+        frontend->mapWaterBuffer,
+        frontend->mapWaterVertexCount
+    );
+}
+
+void releaseVisibilityTexture(MRTSFrontend *frontend) {
+    releaseCOM(frontend->visibilityTextureView);
+    releaseCOM(frontend->visibilityTexture);
+}
+
+bool uploadVisibilityTexture(MRTSFrontend *frontend) {
+    if (frontend->device == nullptr || frontend->context == nullptr ||
+        frontend->visibility.size() != kMapCellCount) {
+        return false;
+    }
+    if (frontend->visibilityTexture == nullptr) {
+        D3D11_TEXTURE2D_DESC description{};
+        description.Width = kMapGridSize;
+        description.Height = kMapGridSize;
+        description.MipLevels = 1;
+        description.ArraySize = 1;
+        description.Format = DXGI_FORMAT_R8_UNORM;
+        description.SampleDesc.Count = 1;
+        description.Usage = D3D11_USAGE_DYNAMIC;
+        description.BindFlags = D3D11_BIND_SHADER_RESOURCE;
+        description.CPUAccessFlags = D3D11_CPU_ACCESS_WRITE;
+        if (FAILED(frontend->device->CreateTexture2D(
+                &description,
+                nullptr,
+                &frontend->visibilityTexture
+            ))) {
+            return false;
+        }
+        if (FAILED(frontend->device->CreateShaderResourceView(
+                frontend->visibilityTexture,
+                nullptr,
+                &frontend->visibilityTextureView
+            ))) {
+            releaseVisibilityTexture(frontend);
+            return false;
+        }
+    }
+    ID3D11ShaderResourceView *unboundView = nullptr;
+    frontend->context->PSSetShaderResources(1, 1, &unboundView);
+    D3D11_MAPPED_SUBRESOURCE mapped{};
+    if (FAILED(frontend->context->Map(
+            frontend->visibilityTexture,
+            0,
+            D3D11_MAP_WRITE_DISCARD,
+            0,
+            &mapped
+        ))) {
+        return false;
+    }
+    for (int32_t z = 0; z < kMapGridSize; ++z) {
+        auto *row = static_cast<uint8_t *>(mapped.pData) + static_cast<size_t>(z) * mapped.RowPitch;
+        for (int32_t x = 0; x < kMapGridSize; ++x) {
+            uint8_t value = frontend->visibility[static_cast<size_t>(z * kMapGridSize + x)];
+            row[x] = value >= 2 ? 255 : (value == 1 ? 128 : 0);
+        }
+    }
+    frontend->context->Unmap(frontend->visibilityTexture, 0);
+    return true;
+}
+
+void buildTerrain(std::vector<Vertex> &terrain, bool textured) {
     constexpr int tileSize = 12;
     Point3 up{0, 1, 0};
     Color grass[] = {
@@ -916,12 +2275,26 @@ void buildTerrain(std::vector<Vertex> &terrain) {
         for (int z = -96; z < 96; z += tileSize) {
             int variant = std::abs(x / tileSize + z / tileSize * 3) % 3;
             Color color = grass[variant];
+            if (textured) {
+                color = {
+                    0.82f + 0.025f * static_cast<float>(variant),
+                    0.88f + 0.018f * static_cast<float>(variant),
+                    0.76f,
+                    1.0f
+                };
+            }
             Point3 first{static_cast<float>(x), -0.08f, static_cast<float>(z)};
             Point3 second{static_cast<float>(x + tileSize), -0.08f, static_cast<float>(z)};
             Point3 third{static_cast<float>(x + tileSize), -0.08f, static_cast<float>(z + tileSize)};
             Point3 fourth{static_cast<float>(x), -0.08f, static_cast<float>(z + tileSize)};
-            appendTriangleWithNormal(terrain, first, third, second, up, color);
-            appendTriangleWithNormal(terrain, first, fourth, third, up, color);
+            constexpr float uv0 = 0.004f;
+            constexpr float uv1 = 0.246f;
+            terrain.push_back(vertex(first, up, color, uv0, uv0));
+            terrain.push_back(vertex(third, up, color, uv1, uv1));
+            terrain.push_back(vertex(second, up, color, uv1, uv0));
+            terrain.push_back(vertex(first, up, color, uv0, uv0));
+            terrain.push_back(vertex(fourth, up, color, uv0, uv1));
+            terrain.push_back(vertex(third, up, color, uv1, uv1));
         }
     }
 }
@@ -979,43 +2352,47 @@ void buildScene(
         }
         float half = building.kind == 5 || building.kind == 6 ? 2.1f : 2.9f;
         half += 0.12f * static_cast<float>(std::max<int32_t>(0, std::min<int32_t>(3, building.level)));
-        Color color = factionColor(building.faction, building.enemy != 0, building.health);
-        float progress = clampFloat(building.constructionProgress, 0.0f, 1.0f);
-        color.a = 0.62f + 0.38f * progress;
-        float plannedHeight = 3.8f + 0.42f * static_cast<float>(std::max<int32_t>(0, building.level));
-        if (building.kind == 5 || building.kind == 6) {
-            plannedHeight += 2.1f;
-        } else if (building.kind % 3 == 0) {
-            plannedHeight += 1.1f;
+        bool wallSegment = building.constructionGroup >= 0 &&
+            (building.kind == 5 || building.kind == 6);
+        if (frontend->assets.buildingMesh(building.kind, wallSegment) == nullptr) {
+            Color color = factionColor(building.faction, building.enemy != 0, building.health);
+            float progress = clampFloat(building.constructionProgress, 0.0f, 1.0f);
+            color.a = 0.62f + 0.38f * progress;
+            float plannedHeight = 3.8f + 0.42f * static_cast<float>(std::max<int32_t>(0, building.level));
+            if (building.kind == 5 || building.kind == 6) {
+                plannedHeight += 2.1f;
+            } else if (building.kind % 3 == 0) {
+                plannedHeight += 1.1f;
+            }
+            float height = plannedHeight * (0.16f + 0.84f * progress);
+            float bodyHeight = height * 0.72f;
+            appendBox(
+                triangles,
+                building.x,
+                building.y,
+                building.z,
+                half,
+                bodyHeight,
+                half,
+                building.rotationY,
+                color
+            );
+            Color roof = color;
+            roof.r *= 0.78f;
+            roof.g *= 0.67f;
+            roof.b *= 0.58f;
+            appendPyramid(
+                triangles,
+                building.x,
+                building.y + bodyHeight,
+                building.z,
+                half * 1.42f,
+                std::max(0.25f, height - bodyHeight),
+                building.rotationY + 0.78539816339f,
+                4,
+                roof
+            );
         }
-        float height = plannedHeight * (0.16f + 0.84f * progress);
-        float bodyHeight = height * 0.72f;
-        appendBox(
-            triangles,
-            building.x,
-            building.y,
-            building.z,
-            half,
-            bodyHeight,
-            half,
-            building.rotationY,
-            color
-        );
-        Color roof = color;
-        roof.r *= 0.78f;
-        roof.g *= 0.67f;
-        roof.b *= 0.58f;
-        appendPyramid(
-            triangles,
-            building.x,
-            building.y + bodyHeight,
-            building.z,
-            half * 1.42f,
-            std::max(0.25f, height - bodyHeight),
-            building.rotationY + 0.78539816339f,
-            4,
-            roof
-        );
         if (building.selected != 0) {
             appendGroundRing(overlays, building.x, building.y, building.z, half * 1.5f, selection);
         }
@@ -1025,24 +2402,26 @@ void buildScene(
             continue;
         }
         float radius = unit.kind == 3 ? 1.35f : (unit.kind == 2 ? 1.12f : 0.92f);
-        float height = unit.kind == 3 ? 3.7f : (unit.kind == 2 ? 3.0f : 2.5f);
-        Color color = factionColor(unit.faction, unit.enemy != 0, unit.health);
-        Color base = color;
-        base.r *= 0.72f;
-        base.g *= 0.72f;
-        base.b *= 0.72f;
-        appendBox(triangles, unit.x, unit.y, unit.z, radius * 0.55f, height * 0.26f, radius * 0.55f, 0, base);
-        appendPyramid(
-            triangles,
-            unit.x,
-            unit.y + height * 0.18f,
-            unit.z,
-            radius,
-            height * 0.82f,
-            0.35f * static_cast<float>(unit.kind),
-            4 + std::max<int32_t>(0, unit.kind) % 3,
-            color
-        );
+        if (frontend->assets.unitMesh(unit.kind) == nullptr) {
+            float height = unit.kind == 3 ? 3.7f : (unit.kind == 2 ? 3.0f : 2.5f);
+            Color color = factionColor(unit.faction, unit.enemy != 0, unit.health);
+            Color base = color;
+            base.r *= 0.72f;
+            base.g *= 0.72f;
+            base.b *= 0.72f;
+            appendBox(triangles, unit.x, unit.y, unit.z, radius * 0.55f, height * 0.26f, radius * 0.55f, 0, base);
+            appendPyramid(
+                triangles,
+                unit.x,
+                unit.y + height * 0.18f,
+                unit.z,
+                radius,
+                height * 0.82f,
+                0.35f * static_cast<float>(unit.kind),
+                4 + std::max<int32_t>(0, unit.kind) % 3,
+                color
+            );
+        }
         if (unit.selected != 0) {
             appendGroundRing(overlays, unit.x, unit.y, unit.z, radius + 0.72f, selection);
         }
@@ -1066,22 +2445,135 @@ void drawVertices(MRTSFrontend *frontend, const std::vector<Vertex> &vertices, D
     frontend->context->Draw(static_cast<UINT>(vertices.size()), 0);
 }
 
-void updateSceneConstants(MRTSFrontend *frontend) {
+void drawCachedVertices(
+    MRTSFrontend *frontend,
+    ID3D11Buffer *buffer,
+    UINT vertexCount,
+    D3D11_PRIMITIVE_TOPOLOGY topology
+) {
+    if (buffer == nullptr || vertexCount == 0) {
+        return;
+    }
+    UINT stride = sizeof(Vertex);
+    UINT offset = 0;
+    frontend->context->IASetVertexBuffers(0, 1, &buffer, &stride, &offset);
+    frontend->context->IASetPrimitiveTopology(topology);
+    frontend->context->Draw(vertexCount, 0);
+}
+
+void updateSceneConstants(
+    MRTSFrontend *frontend,
+    DirectX::XMMATRIX model,
+    Color tint,
+    bool textured,
+    float tintStrength
+) {
     using namespace DirectX;
     SceneConstants constants{};
     XMStoreFloat4x4(
         &constants.viewProjection,
         cameraViewProjection(frontend)
     );
+    XMStoreFloat4x4(&constants.model, model);
+    XMStoreFloat4x4(
+        &constants.normalTransform,
+        XMMatrixTranspose(XMMatrixInverse(nullptr, model))
+    );
     constants.lightDirection = XMFLOAT4(-0.42f, 0.86f, -0.29f, 0);
+    constants.tint = XMFLOAT4(tint.r, tint.g, tint.b, tint.a);
+    bool fogEnabled = frontend->visibilityTextureView != nullptr && frontend->assets.sampler != nullptr;
+    constants.material = XMFLOAT4(
+        textured ? 1.0f : 0.0f,
+        tintStrength,
+        fogEnabled ? 1.0f : 0.0f,
+        0
+    );
     frontend->context->UpdateSubresource(frontend->constantBuffer, 0, nullptr, &constants, 0, 0);
     frontend->context->VSSetConstantBuffers(0, 1, &frontend->constantBuffer);
+    frontend->context->PSSetConstantBuffers(0, 1, &frontend->constantBuffer);
+}
+
+void bindTexture(MRTSFrontend *frontend, ID3D11ShaderResourceView *texture) {
+    ID3D11ShaderResourceView *view = texture != nullptr ? texture : frontend->assets.whiteTexture;
+    frontend->context->PSSetShaderResources(0, 1, &view);
+    frontend->context->PSSetShaderResources(1, 1, &frontend->visibilityTextureView);
+    frontend->context->PSSetSamplers(0, 1, &frontend->assets.sampler);
+}
+
+void prepareDraw(
+    MRTSFrontend *frontend,
+    DirectX::XMMATRIX model,
+    Color tint,
+    ID3D11ShaderResourceView *texture,
+    float tintStrength
+) {
+    bool textured = texture != nullptr && frontend->assets.sampler != nullptr;
+    bindTexture(frontend, textured ? texture : nullptr);
+    updateSceneConstants(frontend, model, tint, textured, tintStrength);
+}
+
+void drawAssetMesh(
+    MRTSFrontend *frontend,
+    const MRTSAssetMesh *mesh,
+    DirectX::XMMATRIX model,
+    Color tint,
+    ID3D11ShaderResourceView *texture,
+    float tintStrength
+) {
+    if (mesh == nullptr || !mesh->available()) {
+        return;
+    }
+    prepareDraw(frontend, model, tint, texture, tintStrength);
+    UINT stride = sizeof(Vertex);
+    UINT offset = 0;
+    frontend->context->IASetVertexBuffers(0, 1, &mesh->vertexBuffer, &stride, &offset);
+    frontend->context->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+    frontend->context->Draw(mesh->vertexCount, 0);
+}
+
+void drawAssetScene(MRTSFrontend *frontend) {
+    using namespace DirectX;
+    for (const MRTSBuildingVisual &building : frontend->buildings) {
+        if (building.health <= 0) {
+            continue;
+        }
+        bool wallSegment = building.constructionGroup >= 0 &&
+            (building.kind == 5 || building.kind == 6);
+        const MRTSAssetMesh *mesh = frontend->assets.buildingMesh(building.kind, wallSegment);
+        if (mesh == nullptr) {
+            continue;
+        }
+        float progress = clampFloat(building.constructionProgress, 0.0f, 1.0f);
+        float heightScale = 0.16f + progress * 0.84f;
+        XMMATRIX model = XMMatrixScaling(1, heightScale, 1) *
+            XMMatrixRotationY(building.rotationY) *
+            XMMatrixTranslation(building.x, building.y, building.z);
+        Color tint = factionColor(building.faction, building.enemy != 0, building.health);
+        tint.a = 0.68f + progress * 0.32f;
+        drawAssetMesh(frontend, mesh, model, tint, frontend->assets.buildingTexture, 0.34f);
+    }
+    for (const MRTSUnitVisual &unit : frontend->units) {
+        if (unit.health <= 0) {
+            continue;
+        }
+        const MRTSAssetMesh *mesh = frontend->assets.unitMesh(unit.kind);
+        if (mesh == nullptr) {
+            continue;
+        }
+        XMMATRIX model = XMMatrixTranslation(unit.x, unit.y, unit.z);
+        Color tint = factionColor(unit.faction, unit.enemy != 0, unit.health);
+        drawAssetMesh(frontend, mesh, model, tint, frontend->assets.unitTexture, 0.40f);
+    }
 }
 
 void releaseGraphics(MRTSFrontend *frontend) {
     if (frontend->context != nullptr) {
         frontend->context->ClearState();
     }
+    frontend->assets.release();
+    releaseVisibilityTexture(frontend);
+    releaseCOM(frontend->mapWaterBuffer);
+    releaseCOM(frontend->mapTerrainBuffer);
     releaseCOM(frontend->rasterizerState);
     releaseCOM(frontend->depthState);
     releaseCOM(frontend->blendState);
@@ -1103,6 +2595,7 @@ extern "C" MRTSFrontend *mrts_frontend_create(int32_t width, int32_t height, con
         if (frontend->window != nullptr) {
             DestroyWindow(frontend->window);
         }
+        releaseControls(frontend);
         delete frontend;
         return nullptr;
     }
@@ -1117,6 +2610,7 @@ extern "C" void mrts_frontend_destroy(MRTSFrontend *frontend) {
     if (frontend->window != nullptr) {
         DestroyWindow(frontend->window);
     }
+    releaseControls(frontend);
     delete frontend;
 }
 
@@ -1140,6 +2634,16 @@ extern "C" int32_t mrts_frontend_poll(MRTSFrontend *frontend, MRTSFrontendInput 
         if (message.message == WM_QUIT) {
             frontend->quitRequested = true;
             break;
+        }
+        if (frontend->screen != MRTS_SCREEN_MENU &&
+            message.message == WM_KEYDOWN && message.wParam == VK_ESCAPE &&
+            message.hwnd != frontend->window) {
+            handleKeyDown(frontend, message.wParam, message.lParam);
+            continue;
+        }
+        if ((frontend->screen == MRTS_SCREEN_MENU || frontend->screen == MRTS_SCREEN_MATCH_END) &&
+            IsDialogMessageW(frontend->window, &message) != FALSE) {
+            continue;
         }
         TranslateMessage(&message);
         DispatchMessageW(&message);
@@ -1168,6 +2672,205 @@ extern "C" void mrts_frontend_set_title(MRTSFrontend *frontend, const char *titl
     }
     std::wstring title = wideString(titleUTF8);
     SetWindowTextW(frontend->window, title.c_str());
+}
+
+extern "C" void mrts_frontend_set_screen(MRTSFrontend *frontend, int32_t screen) {
+    if (frontend == nullptr || screen < MRTS_SCREEN_MENU || screen > MRTS_SCREEN_MATCH_END) {
+        return;
+    }
+    MRTSScreen nextScreen = static_cast<MRTSScreen>(screen);
+    bool changed = frontend->screen != nextScreen;
+    frontend->screen = nextScreen;
+    if (nextScreen == MRTS_SCREEN_GAME) {
+        resetCamera(frontend);
+    }
+    if (frontend->screen != MRTS_SCREEN_GAME && frontend->selecting) {
+        frontend->selecting = false;
+        if (GetCapture() == frontend->window) {
+            ReleaseCapture();
+        }
+    }
+    refreshControlVisibility(frontend);
+    layoutControls(frontend);
+    if (!changed || frontend->window == nullptr) {
+        return;
+    }
+    if (frontend->screen == MRTS_SCREEN_MENU && frontend->factionCombo != nullptr) {
+        SetFocus(frontend->factionCombo);
+    } else if (frontend->screen == MRTS_SCREEN_MATCH_END && frontend->matchMenuButton != nullptr) {
+        SetFocus(frontend->matchMenuButton);
+    } else {
+        SetFocus(frontend->window);
+    }
+}
+
+extern "C" int32_t mrts_frontend_drain_events(
+    MRTSFrontend *frontend,
+    MRTSFrontendEvent *events,
+    int32_t capacity
+) {
+    if (frontend == nullptr || events == nullptr || capacity <= 0) {
+        return 0;
+    }
+    int32_t count = std::min<int32_t>(
+        capacity,
+        static_cast<int32_t>(std::min<size_t>(frontend->events.size(), INT32_MAX))
+    );
+    for (int32_t index = 0; index < count; ++index) {
+        events[index] = frontend->events.front();
+        frontend->events.pop_front();
+    }
+    return count;
+}
+
+extern "C" int32_t mrts_frontend_get_menu_settings(
+    MRTSFrontend *frontend,
+    MRTSMenuSettings *settings
+) {
+    if (frontend == nullptr || settings == nullptr) {
+        return 0;
+    }
+    captureMenuSettings(frontend);
+    std::memset(settings, 0, sizeof(*settings));
+    settings->faction = frontend->menuFaction;
+    settings->difficulty = frontend->menuDifficulty;
+    settings->port = frontend->menuPort;
+    size_t length = std::min<size_t>(frontend->menuHost.size(), sizeof(settings->hostUTF8) - 1);
+    std::memcpy(settings->hostUTF8, frontend->menuHost.data(), length);
+    settings->hostUTF8[length] = '\0';
+    return 1;
+}
+
+extern "C" void mrts_frontend_set_hud(MRTSFrontend *frontend, const MRTSHUDState *hud) {
+    if (frontend == nullptr) {
+        return;
+    }
+    frontend->hudResources.fill(0);
+    frontend->hudPopulation = 0;
+    frontend->hudPopulationCap = 0;
+    frontend->hudElapsedSeconds = 0;
+    frontend->hudSelectedCount = 0;
+    frontend->hudStatus.clear();
+    frontend->hudNetwork.clear();
+    frontend->hudSelection.clear();
+    frontend->hudMessage.clear();
+    frontend->hudActions.clear();
+    if (hud != nullptr) {
+        for (size_t index = 0; index < frontend->hudResources.size(); ++index) {
+            frontend->hudResources[index] = std::max<int32_t>(0, hud->resources[index]);
+        }
+        frontend->hudPopulation = std::max<int32_t>(0, hud->population);
+        frontend->hudPopulationCap = std::max<int32_t>(0, hud->populationCap);
+        frontend->hudElapsedSeconds = std::max<int32_t>(0, hud->elapsedSeconds);
+        frontend->hudSelectedCount = std::max<int32_t>(0, hud->selectedCount);
+        frontend->hudStatus = wideText(hud->statusUTF8, L"", 1024);
+        frontend->hudNetwork = wideText(hud->networkUTF8, L"", 1024);
+        frontend->hudSelection = wideText(hud->selectionUTF8, L"", 1024);
+        frontend->hudMessage = wideText(hud->messageUTF8, L"", 1024);
+        int32_t actionCount = hud->actions == nullptr ? 0 :
+            std::max<int32_t>(0, std::min<int32_t>(kMaximumHUDActions, hud->actionCount));
+        frontend->hudActions.reserve(static_cast<size_t>(actionCount));
+        for (int32_t index = 0; index < actionCount; ++index) {
+            const MRTSHUDAction &source = hud->actions[index];
+            HUDActionsCopy action;
+            action.actionID = source.actionID;
+            action.argument = source.argument;
+            action.enabled = source.enabled != 0;
+            action.label = wideText(source.labelUTF8, L"", 128);
+            frontend->hudActions.push_back(std::move(action));
+        }
+    }
+    refreshHUDText(frontend);
+    refreshHUDButtons(frontend);
+}
+
+extern "C" void mrts_frontend_set_map(
+    MRTSFrontend *frontend,
+    const int8_t *heights,
+    const uint8_t *water,
+    int32_t width,
+    int32_t height
+) {
+    if (frontend == nullptr) {
+        return;
+    }
+    if (heights == nullptr || water == nullptr || width != kMapGridSize || height != kMapGridSize) {
+        frontend->terrainHeights.clear();
+        frontend->terrainWater.clear();
+        releaseCOM(frontend->mapTerrainBuffer);
+        releaseCOM(frontend->mapWaterBuffer);
+        frontend->mapTerrainVertexCount = 0;
+        frontend->mapWaterVertexCount = 0;
+        invalidateMinimap(frontend, true);
+        return;
+    }
+    std::vector<int8_t> nextHeights(heights, heights + kMapCellCount);
+    std::vector<uint8_t> nextWater(water, water + kMapCellCount);
+    for (uint8_t &value : nextWater) {
+        value = value == 0 ? 0 : 1;
+    }
+    if (nextHeights == frontend->terrainHeights && nextWater == frontend->terrainWater) {
+        return;
+    }
+    frontend->terrainHeights = std::move(nextHeights);
+    frontend->terrainWater = std::move(nextWater);
+    rebuildMapGeometry(frontend);
+    invalidateMinimap(frontend, true);
+}
+
+extern "C" void mrts_frontend_set_visibility(
+    MRTSFrontend *frontend,
+    const uint8_t *visibility,
+    int32_t width,
+    int32_t height
+) {
+    if (frontend == nullptr) {
+        return;
+    }
+    if (visibility == nullptr || width != kMapGridSize || height != kMapGridSize) {
+        if (frontend->visibility.empty() && frontend->visibilityTextureView == nullptr) {
+            return;
+        }
+        frontend->visibility.clear();
+        releaseVisibilityTexture(frontend);
+        invalidateMinimap(frontend, true);
+        return;
+    }
+    std::vector<uint8_t> next(visibility, visibility + kMapCellCount);
+    for (uint8_t &value : next) {
+        value = std::min<uint8_t>(2, value);
+    }
+    if (next == frontend->visibility) {
+        return;
+    }
+    frontend->visibility = std::move(next);
+    if (!uploadVisibilityTexture(frontend)) {
+        releaseVisibilityTexture(frontend);
+    }
+    invalidateMinimap(frontend, true);
+}
+
+extern "C" int32_t mrts_frontend_project_world(
+    MRTSFrontend *frontend,
+    float worldX,
+    float worldY,
+    float worldZ,
+    float *screenX,
+    float *screenY
+) {
+    if (frontend == nullptr || screenX == nullptr || screenY == nullptr) {
+        return 0;
+    }
+    float projectedX = 0;
+    float projectedY = 0;
+    if (!worldToScreen(frontend, worldX, worldY, worldZ, projectedX, projectedY)) {
+        *screenX = 0;
+        *screenY = 0;
+        return 0;
+    }
+    *screenX = projectedX;
+    *screenY = projectedY;
+    return 1;
 }
 
 extern "C" void mrts_frontend_set_scene(
@@ -1200,6 +2903,7 @@ extern "C" void mrts_frontend_set_scene(
     } else {
         frontend->resources.clear();
     }
+    invalidateMinimap(frontend);
 }
 
 extern "C" void mrts_frontend_render(MRTSFrontend *frontend) {
@@ -1227,7 +2931,6 @@ extern "C" void mrts_frontend_render(MRTSFrontend *frontend) {
     frontend->context->IASetInputLayout(frontend->inputLayout);
     frontend->context->VSSetShader(frontend->vertexShader, nullptr, 0);
     frontend->context->PSSetShader(frontend->pixelShader, nullptr, 0);
-    updateSceneConstants(frontend);
     float blendFactor[] = {0, 0, 0, 0};
     frontend->context->OMSetBlendState(frontend->blendState, blendFactor, 0xffffffff);
 
@@ -1235,24 +2938,56 @@ extern "C" void mrts_frontend_render(MRTSFrontend *frontend) {
     std::vector<Vertex> grid;
     std::vector<Vertex> triangles;
     std::vector<Vertex> overlays;
-    terrain.reserve(1536);
-    grid.reserve(80);
+    bool hasMapTerrain = frontend->mapTerrainBuffer != nullptr && frontend->mapTerrainVertexCount > 0;
+    if (!hasMapTerrain) {
+        terrain.reserve(1536);
+        grid.reserve(80);
+    }
     triangles.reserve(
         frontend->units.size() * 48 +
         frontend->buildings.size() * 42 +
         frontend->resources.size() * 54
     );
     overlays.reserve(frontend->units.size() * 48 + frontend->buildings.size() * 48);
-    buildTerrain(terrain);
-    buildGrid(grid);
+    bool terrainTextured = frontend->assets.terrainTexture != nullptr && frontend->assets.sampler != nullptr;
+    if (!hasMapTerrain) {
+        buildTerrain(terrain, terrainTextured);
+        buildGrid(grid);
+    }
     buildScene(frontend, triangles, overlays);
-    drawVertices(frontend, terrain, D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
-    drawVertices(frontend, grid, D3D11_PRIMITIVE_TOPOLOGY_LINELIST);
+    Color neutral{1, 1, 1, 1};
+    DirectX::XMMATRIX identity = DirectX::XMMatrixIdentity();
+    prepareDraw(frontend, identity, neutral, terrainTextured ? frontend->assets.terrainTexture : nullptr, 0);
+    if (hasMapTerrain) {
+        drawCachedVertices(
+            frontend,
+            frontend->mapTerrainBuffer,
+            frontend->mapTerrainVertexCount,
+            D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST
+        );
+    } else {
+        drawVertices(frontend, terrain, D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+    }
+    prepareDraw(frontend, identity, neutral, nullptr, 0);
+    if (hasMapTerrain) {
+        drawCachedVertices(
+            frontend,
+            frontend->mapWaterBuffer,
+            frontend->mapWaterVertexCount,
+            D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST
+        );
+    } else {
+        drawVertices(frontend, grid, D3D11_PRIMITIVE_TOPOLOGY_LINELIST);
+    }
     drawVertices(frontend, triangles, D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+    drawAssetScene(frontend);
+    prepareDraw(frontend, identity, neutral, nullptr, 0);
     drawVertices(frontend, overlays, D3D11_PRIMITIVE_TOPOLOGY_LINELIST);
     HRESULT presentResult = frontend->swapChain->Present(1, 0);
     if (FAILED(presentResult)) {
         frontend->quitRequested = true;
+    } else {
+        drawSelectionFeedback(frontend);
     }
 }
 
@@ -1275,6 +3010,60 @@ extern "C" int32_t mrts_frontend_poll(MRTSFrontend *, MRTSFrontendInput *input) 
 }
 
 extern "C" void mrts_frontend_set_title(MRTSFrontend *, const char *) {}
+
+extern "C" void mrts_frontend_set_screen(MRTSFrontend *, int32_t) {}
+
+extern "C" int32_t mrts_frontend_drain_events(
+    MRTSFrontend *,
+    MRTSFrontendEvent *,
+    int32_t
+) {
+    return 0;
+}
+
+extern "C" int32_t mrts_frontend_get_menu_settings(
+    MRTSFrontend *,
+    MRTSMenuSettings *settings
+) {
+    if (settings != nullptr) {
+        std::memset(settings, 0, sizeof(*settings));
+    }
+    return 0;
+}
+
+extern "C" void mrts_frontend_set_hud(MRTSFrontend *, const MRTSHUDState *) {}
+
+extern "C" void mrts_frontend_set_map(
+    MRTSFrontend *,
+    const int8_t *,
+    const uint8_t *,
+    int32_t,
+    int32_t
+) {}
+
+extern "C" void mrts_frontend_set_visibility(
+    MRTSFrontend *,
+    const uint8_t *,
+    int32_t,
+    int32_t
+) {}
+
+extern "C" int32_t mrts_frontend_project_world(
+    MRTSFrontend *,
+    float,
+    float,
+    float,
+    float *screenX,
+    float *screenY
+) {
+    if (screenX != nullptr) {
+        *screenX = 0;
+    }
+    if (screenY != nullptr) {
+        *screenY = 0;
+    }
+    return 0;
+}
 
 extern "C" void mrts_frontend_set_scene(
     MRTSFrontend *,

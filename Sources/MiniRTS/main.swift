@@ -1,6 +1,7 @@
 import AppKit
 import Darwin
 import MetalKit
+import MiniRTSCore
 import QuartzCore
 
 final class MenuButton: NSButton {
@@ -521,6 +522,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         renderer.enemyAttackTimer = difficulty.attackDelay
         renderer.enemyAI.thinkTimer = difficulty.thinkInterval
         renderer.multiplayer = multiplayer
+        if multiplayer?.role == .host {
+            let simulation = GameSimulation(
+                initialUnitCount: Renderer.unitCount,
+                aiDifficulty: difficulty
+            )
+            renderer.sharedSimulation = simulation
+            renderer.applyMultiplayerSnapshot(simulation.makeSnapshot())
+        }
         self.renderer = renderer
         view.renderer = renderer
         view.delegate = renderer

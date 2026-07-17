@@ -71,6 +71,7 @@ jobs:
           Copy-Item $binary.FullName -Destination $bundle
           Copy-Item "Sources\MiniRTS\Assets\*" -Destination $assets -Recurse
           Copy-Item "WINDOWS.md" -Destination $bundle
+          Copy-Item "THIRD_PARTY_NOTICES.md" -Destination $thirdParty
           Copy-Item "Vendor\ENet\LICENSE" -Destination (Join-Path $thirdParty "ENet-LICENSE.txt")
 
           $targetInfo = swiftc -print-target-info | ConvertFrom-Json
@@ -82,6 +83,30 @@ jobs:
           }
 
           Get-ChildItem -Path $bundle | Select-Object Name, Length
+
+      - name: Smoke test packaged Windows game
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          $game = Join-Path $PWD "artifacts\MiniRTSWindows\MiniRTSWindows.exe"
+          $stdout = Join-Path $env:RUNNER_TEMP "mini-rts-smoke.stdout.log"
+          $stderr = Join-Path $env:RUNNER_TEMP "mini-rts-smoke.stderr.log"
+          $process = Start-Process -FilePath $game -ArgumentList "--single-player" `
+            -RedirectStandardOutput $stdout -RedirectStandardError $stderr -PassThru
+          try {
+            Start-Sleep -Seconds 5
+            $process.Refresh()
+            if ($process.HasExited) {
+              Get-Content $stdout, $stderr -ErrorAction SilentlyContinue | Write-Host
+              throw "Packaged game exited during smoke test with code $($process.ExitCode)."
+            }
+          } finally {
+            $process.Refresh()
+            if (-not $process.HasExited) {
+              Stop-Process -Id $process.Id -Force
+              Wait-Process -Id $process.Id -ErrorAction SilentlyContinue
+            }
+          }
 
       - name: Upload Windows game
         uses: actions/upload-artifact@v4

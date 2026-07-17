@@ -11,6 +11,8 @@ typedef struct MRTSWindowsAudio MRTSWindowsAudio;
 // discovered later disable music; callers should always keep the game running.
 MRTSWindowsAudio *mrts_windows_audio_create(void);
 void mrts_windows_audio_update(MRTSWindowsAudio *audio);
+void mrts_windows_audio_set_volume(MRTSWindowsAudio *audio, float volume);
+float mrts_windows_audio_get_volume(const MRTSWindowsAudio *audio);
 void mrts_windows_audio_destroy(MRTSWindowsAudio *audio);
 
 #ifdef __cplusplus

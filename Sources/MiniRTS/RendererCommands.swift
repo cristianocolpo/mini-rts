@@ -102,7 +102,7 @@ extension Renderer {
             return
         }
         updateBuildPreview(at: point, in: size)
-        if isNetworkClient {
+        if usesSharedGameplay {
             networkClick(at: point, in: size, toggle: toggle)
             return
         }
@@ -307,9 +307,13 @@ extension Renderer {
     }
     func upgradeUnit(kind: Int) {
         let kind = Renderer.clampedUnitKind(kind)
-        if isNetworkClient {
+        if usesSharedGameplay {
             guard selectedBuildingCanUpgradeUnit(kind) else { return }
-            multiplayer?.sendCommand(MultiplayerCommand(kind: "unitUpgrade", unitKind: kind, building: selectedBuildingIndex() ?? -1))
+            submitGameplayCommand(MultiplayerCommand(
+                kind: "unitUpgrade",
+                unitKind: kind,
+                building: selectedBuildingIndex() ?? -1
+            ))
             return
         }
         guard selectedBuildingCanUpgradeUnit(kind) else { return }
@@ -496,9 +500,9 @@ extension Renderer {
               buildPreviewCell >= 0 else { return }
         let start = Renderer.cellCenter(wallPreviewStartCell)
         let end = Renderer.cellCenter(buildPreviewCell)
-        if isNetworkClient {
+        if usesSharedGameplay {
             if wallPreviewValid {
-                multiplayer?.sendCommand(MultiplayerCommand(
+                submitGameplayCommand(MultiplayerCommand(
                     kind: "buildLine",
                     units: selectedWorkers(),
                     x: start.x,
@@ -713,9 +717,9 @@ extension Renderer {
         return canPayCost(selectedBuildingUpgradeCost())
     }
     func upgradeSelectedBuilding() {
-        if isNetworkClient {
+        if usesSharedGameplay {
             guard let index = selectedBuildingIndex(), selectedBuildingCanUpgrade() else { return }
-            multiplayer?.sendCommand(MultiplayerCommand(kind: "upgrade", building: index))
+            submitGameplayCommand(MultiplayerCommand(kind: "upgrade", building: index))
             return
         }
         guard let index = selectedBuildingIndex(), selectedBuildingCanUpgrade() else { return }
@@ -785,9 +789,9 @@ extension Renderer {
         return buildings[index].productionQueue
     }
     func cancelSelectedBuildingQueue() {
-        if isNetworkClient {
+        if usesSharedGameplay {
             guard let index = selectedBuildingIndex(), !buildings[index].productionQueue.isEmpty else { return }
-            multiplayer?.sendCommand(MultiplayerCommand(kind: "cancelQueue", building: index))
+            submitGameplayCommand(MultiplayerCommand(kind: "cancelQueue", building: index))
             return
         }
         guard let index = selectedBuildingIndex(), !buildings[index].productionQueue.isEmpty else { return }
@@ -874,9 +878,9 @@ extension Renderer {
         minimap?.needsDisplay = true
     }
     func produceUnit(kind: Int) {
-        if isNetworkClient {
+        if usesSharedGameplay {
             guard let buildingIndex = selectedBuildingIndex(), selectedBuildingCanQueue(kind) else { return }
-            multiplayer?.sendCommand(MultiplayerCommand(kind: "produce", unitKind: kind, building: buildingIndex))
+            submitGameplayCommand(MultiplayerCommand(kind: "produce", unitKind: kind, building: buildingIndex))
             return
         }
         guard let buildingIndex = selectedBuildingIndex(),
@@ -930,9 +934,9 @@ extension Renderer {
         return true
     }
     func ejectSelectedBuildingGarrison() {
-        if isNetworkClient {
+        if usesSharedGameplay {
             guard let index = selectedBuildingIndex(), selectedBuildingHasGarrison() else { return }
-            multiplayer?.sendCommand(MultiplayerCommand(kind: "eject", building: index))
+            submitGameplayCommand(MultiplayerCommand(kind: "eject", building: index))
             return
         }
         guard let buildingIndex = selectedBuildingIndex() else { return }
@@ -1142,9 +1146,9 @@ extension Renderer {
             unitSummary?.needsDisplay = true
             return
         }
-        if isNetworkClient && (command == Renderer.commandStop || command == Renderer.commandHold) {
+        if usesSharedGameplay && (command == Renderer.commandStop || command == Renderer.commandHold) {
             let kind = command == Renderer.commandHold ? "hold" : "stop"
-            multiplayer?.sendCommand(MultiplayerCommand(kind: kind, units: selectedNetworkUnits()))
+            submitGameplayCommand(MultiplayerCommand(kind: kind, units: selectedNetworkUnits()))
             clearBuildPreview()
             unitSummary?.needsDisplay = true
             return

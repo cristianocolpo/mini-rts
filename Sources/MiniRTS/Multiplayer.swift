@@ -12,6 +12,15 @@ typealias MultiplayerSnapshot = MiniRTSCore.MultiplayerSnapshot
 
 extension Renderer {
     var isNetworkClient: Bool { multiplayer?.role == .client }
+    var usesSharedGameplay: Bool { isNetworkClient || sharedSimulation != nil }
+
+    func submitGameplayCommand(_ command: MultiplayerCommand) {
+        if isNetworkClient {
+            multiplayer?.sendCommand(command)
+        } else {
+            sharedSimulation?.apply(command)
+        }
+    }
 
     func selectedNetworkUnits() -> [Int] {
         units.indices.filter { isFriendlyAlive($0) && units[$0].selected }
@@ -59,7 +68,11 @@ extension Renderer {
             return
         }
         if let resource = hitResource(origin: ray.origin, direction: ray.direction), !selectedWorkers().isEmpty {
-            multiplayer?.sendCommand(MultiplayerCommand(kind: "gather", units: selectedWorkers(), target: resource))
+            submitGameplayCommand(MultiplayerCommand(
+                kind: "gather",
+                units: selectedWorkers(),
+                target: resource
+            ))
             pendingCommand = -1
             clearBuildPreview()
             unitSummary?.needsDisplay = true
@@ -67,7 +80,17 @@ extension Renderer {
         }
         if let index = hitBuilding(origin: ray.origin, direction: ray.direction, enemy: false) {
             if hasSelectedUnits() {
-                multiplayer?.sendCommand(MultiplayerCommand(kind: "garrison", units: selectedNetworkUnits(), building: index))
+                let foodBuilding = buildings[index].kind == Renderer.fieldKind
+                    || buildings[index].kind == Renderer.livestockKind
+                let workers = selectedWorkers()
+                let command = foodBuilding && !workers.isEmpty
+                    ? MultiplayerCommand(kind: "assignFood", units: workers, building: index)
+                    : MultiplayerCommand(
+                        kind: "garrison",
+                        units: selectedNetworkUnits(),
+                        building: index
+                    )
+                submitGameplayCommand(command)
                 pendingCommand = -1
                 clearBuildPreview()
                 unitSummary?.needsDisplay = true
@@ -84,10 +107,19 @@ extension Renderer {
 
     func sendPendingGroundCommand(to target: SIMD3<Float>) {
         let command = pendingCommand
+        let placementIsValid = buildPreviewValid
         pendingCommand = -1
         clearBuildPreview()
         if let kind = buildKind(for: command) {
-            multiplayer?.sendCommand(MultiplayerCommand(kind: "build", units: selectedWorkers(), x: target.x, z: target.z, unitKind: kind))
+            if placementIsValid {
+                submitGameplayCommand(MultiplayerCommand(
+                    kind: "build",
+                    units: selectedWorkers(),
+                    x: target.x,
+                    z: target.z,
+                    unitKind: kind
+                ))
+            }
         } else if command == Renderer.commandAttackMove {
             sendGroundCommand("attackMove", to: target)
         } else if command == Renderer.commandPatrol {
@@ -99,14 +131,23 @@ extension Renderer {
     }
 
     func sendGroundCommand(_ kind: String, to target: SIMD3<Float>) {
-        multiplayer?.sendCommand(MultiplayerCommand(kind: kind, units: selectedNetworkUnits(), x: target.x, z: target.z))
+        submitGameplayCommand(MultiplayerCommand(
+            kind: kind,
+            units: selectedNetworkUnits(),
+            x: target.x,
+            z: target.z
+        ))
         pendingCommand = -1
         clearBuildPreview()
         unitSummary?.needsDisplay = true
     }
 
     func sendUnitCommand(_ kind: String, target: Int) {
-        multiplayer?.sendCommand(MultiplayerCommand(kind: kind, units: selectedNetworkUnits(), target: target))
+        submitGameplayCommand(MultiplayerCommand(
+            kind: kind,
+            units: selectedNetworkUnits(),
+            target: target
+        ))
         pendingCommand = -1
         clearBuildPreview()
         unitSummary?.needsDisplay = true
@@ -115,7 +156,11 @@ extension Renderer {
     func processMultiplayerCommands() {
         guard multiplayer?.role == .host else { return }
         for command in multiplayer?.drainCommands() ?? [] {
-            applyMultiplayerCommand(command)
+            if let sharedSimulation {
+                sharedSimulation.apply(command)
+            } else {
+                applyMultiplayerCommand(command)
+            }
         }
     }
 
@@ -141,6 +186,11 @@ extension Renderer {
         case "gather":
             guard resourceNodes.indices.contains(command.target) else { return }
             withNetworkUnits(command.units) { _ = assignSelectedWorkers(to: command.target) }
+        case "assignFood":
+            guard buildings.indices.contains(command.building) else { return }
+            withNetworkUnits(command.units) {
+                _ = assignSelectedWorkers(toFoodBuilding: command.building)
+            }
         case "garrison":
             guard buildings.indices.contains(command.building) else { return }
             withNetworkUnits(command.units) { _ = garrisonSelectedUnits(in: command.building) }
@@ -221,7 +271,10 @@ extension Renderer {
     }
 
     func makeMultiplayerSnapshot() -> MultiplayerSnapshot {
-        MultiplayerSnapshot(
+        if let sharedSimulation {
+            return sharedSimulation.makeSnapshot(forViewer: Renderer.playerFaction)
+        }
+        let snapshot = MultiplayerSnapshot(
             frame: frameIndex,
             units: units.map { unit in
                 MultiplayerUnitState(
@@ -245,7 +298,10 @@ extension Renderer {
                     returningResource: unit.returningResource,
                     garrisonedIn: unit.garrisonedIn,
                     garrisonTarget: unit.garrisonTarget,
-                    constructionTarget: unit.constructionTarget
+                    constructionTarget: unit.constructionTarget,
+                    workBuilding: unit.workBuilding,
+                    facing: unit.facing,
+                    workAnimation: unit.workAnimation
                 )
             },
             buildings: buildings.map { building in
@@ -284,6 +340,18 @@ extension Renderer {
                 )
             }
         )
+        guard multiplayer?.role == .host else { return snapshot }
+        multiplayerVisibility = MultiplayerSnapshotPrivacy.updatedVisibility(
+            multiplayerVisibility,
+            from: snapshot,
+            forViewer: Renderer.playerFaction
+        )
+        return MultiplayerSnapshotPrivacy.redactedSnapshot(
+            snapshot,
+            visibility: multiplayerVisibility,
+            knownResourceAmounts: &multiplayerKnownResourceAmounts,
+            forViewer: Renderer.playerFaction
+        )
     }
 
     func applyPendingMultiplayerSnapshots() -> Bool {
@@ -300,6 +368,7 @@ extension Renderer {
         }
         let selectedUnits = Set(units.indices.filter { units[$0].selected })
         let selectedBuilding = selectedBuildingIndex()
+        let previousBuildingCells = buildingCells
         units = snapshot.units.enumerated().map { index, state in
             var unit = Unit(position: SIMD3<Float>(state.x, state.y, state.z), kind: state.kind)
             unit.selected = selectedUnits.contains(index) && state.faction == Renderer.playerFaction && state.health > 0 && state.garrisonedIn < 0
@@ -320,6 +389,9 @@ extension Renderer {
             unit.garrisonedIn = state.garrisonedIn
             unit.garrisonTarget = state.garrisonTarget
             unit.constructionTarget = state.constructionTarget
+            unit.workBuilding = state.workBuilding ?? -1
+            unit.facing = state.facing ?? 0
+            unit.workAnimation = state.workAnimation ?? UnitWorkAnimation.none.rawValue
             return unit
         }
         buildings = snapshot.buildings.enumerated().map { index, state in
@@ -362,6 +434,32 @@ extension Renderer {
         }
         populationCap = snapshot.populationCap
         frameIndex = max(frameIndex, snapshot.frame)
-        refreshBlockedCells()
+        applyMultiplayerVisibility(snapshot)
+        if Renderer.makeBuildingCells(buildings) != previousBuildingCells {
+            refreshBlockedCells()
+        }
+    }
+
+    func applyMultiplayerVisibility(_ snapshot: MultiplayerSnapshot) {
+        guard snapshot.visibilityViewerFaction == Renderer.playerFaction,
+              snapshot.visibilityWidth == Renderer.gridSize,
+              snapshot.visibilityHeight == Renderer.gridSize,
+              snapshot.visibility.count == Renderer.cellCount else { return }
+        var changed = false
+        for cell in snapshot.visibility.indices
+            where snapshot.visibility[cell] != MultiplayerProtocol.visibilityUnseen {
+            if !exploredCells[cell] {
+                exploredCells[cell] = true
+                exploredCellCount += 1
+                changed = true
+            }
+            let fogCell = Renderer.fogIndex(forCell: cell)
+            fogExploredCells[fogCell] = true
+            fogExploredGPU[fogCell] = 1
+        }
+        if changed {
+            fogBufferDirty = true
+            minimapTextureDirty = true
+        }
     }
 }

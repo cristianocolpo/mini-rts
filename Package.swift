@@ -42,7 +42,9 @@ let package = Package(
                 .linkedLibrary("ole32", .when(platforms: [.windows])),
                 .linkedLibrary("oleaut32", .when(platforms: [.windows])),
                 .linkedLibrary("shlwapi", .when(platforms: [.windows])),
-                .linkedLibrary("user32", .when(platforms: [.windows]))
+                .linkedLibrary("gdi32", .when(platforms: [.windows])),
+                .linkedLibrary("user32", .when(platforms: [.windows])),
+                .linkedLibrary("windowscodecs", .when(platforms: [.windows]))
             ]
         ),
         .executableTarget(

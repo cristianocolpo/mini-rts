@@ -12,6 +12,7 @@
 
 #include <algorithm>
 #include <atomic>
+#include <cmath>
 #include <new>
 #include <string>
 #include <utility>
@@ -24,6 +25,8 @@
 #pragma comment(lib, "shlwapi.lib")
 
 namespace {
+
+constexpr float kDefaultVolume = 0.36f;
 
 enum AudioEvent : unsigned int {
     AudioEventNone = 0,
@@ -235,6 +238,7 @@ struct MRTSWindowsAudio {
     bool mediaFoundationStarted = false;
     bool comInitialized = false;
     bool disabled = false;
+    float volume = kDefaultVolume;
 };
 
 namespace {
@@ -373,7 +377,7 @@ extern "C" MRTSWindowsAudio *mrts_windows_audio_create(void) {
     audio->engine->SetAutoPlay(TRUE);
     audio->engine->SetLoop(FALSE);
     audio->engine->SetMuted(FALSE);
-    audio->engine->SetVolume(0.34);
+    audio->engine->SetVolume(static_cast<double>(audio->volume));
     if (!loadFromTrack(audio, 0)) {
         shutDownAudio(audio);
         delete audio;
@@ -403,6 +407,20 @@ extern "C" void mrts_windows_audio_update(MRTSWindowsAudio *audio) {
     }
 }
 
+extern "C" void mrts_windows_audio_set_volume(MRTSWindowsAudio *audio, float volume) {
+    if (audio == nullptr || !std::isfinite(volume)) {
+        return;
+    }
+    audio->volume = std::max(0.0f, std::min(1.0f, volume));
+    if (audio->engine != nullptr) {
+        audio->engine->SetVolume(static_cast<double>(audio->volume));
+    }
+}
+
+extern "C" float mrts_windows_audio_get_volume(const MRTSWindowsAudio *audio) {
+    return audio != nullptr ? audio->volume : kDefaultVolume;
+}
+
 extern "C" void mrts_windows_audio_destroy(MRTSWindowsAudio *audio) {
     if (audio == nullptr) {
         return;
@@ -420,6 +438,12 @@ extern "C" MRTSWindowsAudio *mrts_windows_audio_create(void) {
 }
 
 extern "C" void mrts_windows_audio_update(MRTSWindowsAudio *) {}
+
+extern "C" void mrts_windows_audio_set_volume(MRTSWindowsAudio *, float) {}
+
+extern "C" float mrts_windows_audio_get_volume(const MRTSWindowsAudio *) {
+    return 0.36f;
+}
 
 extern "C" void mrts_windows_audio_destroy(MRTSWindowsAudio *) {}
 

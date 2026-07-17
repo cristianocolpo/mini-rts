@@ -1,8 +1,10 @@
 # Windows native port
 
-The Windows target is a native Swift executable with a Win32/Direct3D 11 frontend. It can run its own single-player simulation, host a match, or join a Windows/macOS host over ENet/UDP.
+The Windows target is a native Swift executable with a Win32/Direct3D 11 frontend. It includes its own single-player game, can host a match, and can join a Windows/macOS host over ENet/UDP.
 
-Map generation, units, buildings, resources, BFS flow fields, economy, construction, production, garrisoning, upgrades, combat, and match results live in the shared `MiniRTSCore` module. Commands, handshake, recovery keyframes, and the final state are reliable. Frequent world snapshots use ENet's sequenced unreliable UDP channel so a delayed update never blocks newer state.
+Map generation, units, buildings, resources, BFS flow fields, economy, construction, production, garrisoning, upgrades, combat, AI, fog visibility, and match results live in the shared `MiniRTSCore` module. Commands, handshake, recovery keyframes, and the final state are reliable. Frequent world snapshots use ENet's sequenced unreliable UDP channel so a delayed update never blocks newer state.
+
+The Windows presentation is also native: asset-backed unit/building meshes, textured terrain with water and relief, authoritative fog of war, a clickable minimap, music, menu, HUD, selection rectangle, construction controls, and end-of-match screen are part of the executable.
 
 ## Requirements
 
@@ -27,7 +29,10 @@ swift run -c release MiniRTSWindows
 Launch modes:
 
 ```powershell
-# Single player (also the default when no arguments are provided)
+# Open the native main menu
+swift run -c release MiniRTSWindows
+
+# Launch single player directly
 swift run -c release MiniRTSWindows --single-player
 
 # Host a cross-platform match
@@ -48,11 +53,14 @@ Choose **Host online** in the main menu, then join from Windows using the Mac's 
 ## Windows controls
 
 - Left click: select a friendly unit; Shift + left click toggles additional units.
+- Left drag: select multiple friendly units; Shift + drag adds them to the selection.
 - Right click enemy: attack it.
 - Right click resource with a worker selected: gather it.
-- Right click friendly building: garrison selected units.
+- Right click Campo or Allevamento with workers selected: assign them to food production.
+- Right click another friendly building: garrison selected units.
 - Right click ground: move.
 - Shift + right click ground: attack-move.
+- A, then right click: attack-move. P, then right click: patrol.
 - S: stop selected units.
 - H: hold position.
 - F1–F11, then right click: place Oikos, Stratopedon, Pyrgos, Campo, Allevamento, Palizzata, Mura, Miniera, Deposito, Porto, or Scuola with selected workers.
@@ -64,16 +72,19 @@ Choose **Host online** in the main menu, then join from Windows using the Mac's 
 - Arrow keys: move the isometric camera.
 - Q/R: rotate the camera.
 - Mouse wheel: zoom.
-- Escape: close the client.
+- Click the minimap: move the camera.
+- Escape: return to the menu. With a direct command-line launch, Escape exits the match.
 
-## Current scope
+## Scope and remaining parity
 
 - Multiplayer is cooperative and host-authoritative: connected players share control of the player's faction.
 - Connection is LAN/direct IPv4. There is no public lobby, relay, account system, or NAT traversal yet.
 - Treat it as a trusted-LAN prototype: peers are not authenticated and traffic is not encrypted. Do not port-forward or expose UDP `7777` to the public Internet.
-- Full snapshots currently run at 10 Hz without visual interpolation. A compact binary/delta format is a later optimization for very large stress-test matches.
-- The native Windows gameplay loop, hosting, and isometric 3D renderer are implemented. Asset-backed meshes/textures, the full construction HUD/menu, fog of war, and the map editor still need their dedicated Windows frontend pass.
-- The headless Windows AI intentionally uses a simpler deterministic economy and group-attack policy than the adaptive macOS AI. Host migration is not supported.
+- Full snapshots run at 10 Hz; remote motion is displayed with a 100 ms interpolation delay and no extrapolation. A compact binary/delta format remains a later optimization for very large stress-test matches.
+- Current Windows and macOS hosts use the same deterministic `MiniRTSCore` simulation and AI. The host platform no longer changes online rules.
+- Current hosts redact hidden enemy units, buildings, orders, garrisons, production, economy, and live changes to explored resources before transmission. A legacy host that sends no visibility map remains compatible and runs without client-side fog.
+- Core play is ported. The macOS-only map editor, diplomacy/trade panel, developer console/telemetry, and animated `.unitmesh` pipeline are not yet part of the Windows frontend; Windows currently renders the supplied static OBJ models.
+- The shared AI supports economy, construction, recovery of abandoned sites, production, and attacks. The older macOS single-player renderer still has additional adaptive strategies that are not used for online authority. Host migration is not supported.
 
 ## Verification
 

@@ -5,6 +5,337 @@ public enum GameMatchState: Equatable, Sendable {
     case finished(reason: String)
 }
 
+public enum MultiplayerSnapshotPrivacy {
+    public static func updatedVisibility(
+        _ previous: [UInt8],
+        from snapshot: MultiplayerSnapshot,
+        forViewer faction: Int
+    ) -> [UInt8] {
+        var grid = previous.count == GameRules.cellCount
+            ? previous
+            : Array(
+                repeating: MultiplayerProtocol.visibilityUnseen,
+                count: GameRules.cellCount
+            )
+        for index in grid.indices where grid[index] == MultiplayerProtocol.visibilityVisible {
+            grid[index] = MultiplayerProtocol.visibilityExplored
+        }
+        let viewerTeam = team(for: faction, in: snapshot.factionTeams)
+        for unit in snapshot.units where unit.health > 0 && unit.garrisonedIn < 0
+            && team(for: unit.faction, in: snapshot.factionTeams) == viewerTeam {
+            reveal(x: unit.x, z: unit.z, radius: 11, in: &grid)
+        }
+        for building in snapshot.buildings where building.health > 0
+            && team(for: building.faction, in: snapshot.factionTeams) == viewerTeam {
+            reveal(x: building.x, z: building.z, radius: 18, in: &grid)
+        }
+        return grid
+    }
+
+    public static func redactedSnapshot(
+        _ authority: MultiplayerSnapshot,
+        visibility: [UInt8],
+        knownResourceAmounts: inout [Int],
+        forViewer faction: Int
+    ) -> MultiplayerSnapshot {
+        precondition(
+            (0..<MultiplayerProtocol.maxSnapshotFactions).contains(faction),
+            "Snapshot viewer faction is outside the supported range"
+        )
+        var snapshot = authority
+        snapshot.visibilityViewerFaction = faction
+        snapshot.visibilityWidth = GameRules.gridSize
+        snapshot.visibilityHeight = GameRules.gridSize
+        snapshot.visibility = visibility
+        redactEconomy(in: &snapshot, forViewer: faction)
+        cacheVisibleResources(
+            in: snapshot,
+            visibility: visibility,
+            knownAmounts: &knownResourceAmounts
+        )
+
+        var hiddenUnits: Set<Int> = []
+        for index in snapshot.units.indices {
+            let state = snapshot.units[index]
+            snapshot.units[index].enemy = factionsAreHostile(
+                state.faction,
+                faction,
+                teams: snapshot.factionTeams
+            )
+            guard snapshot.units[index].enemy else { continue }
+            if state.health <= 0 || state.garrisonedIn >= 0 {
+                hiddenUnits.insert(index)
+                snapshot.units[index] = redactedUnitState(forViewer: faction)
+                continue
+            }
+            if isVisible(x: state.x, z: state.z, in: visibility) {
+                redactHostileUnitIntent(at: index, in: &snapshot)
+                continue
+            }
+            hiddenUnits.insert(index)
+            snapshot.units[index] = redactedUnitState(forViewer: faction)
+        }
+
+        var hiddenBuildings: Set<Int> = []
+        for index in snapshot.buildings.indices {
+            let state = snapshot.buildings[index]
+            snapshot.buildings[index].enemy = factionsAreHostile(
+                state.faction,
+                faction,
+                teams: snapshot.factionTeams
+            )
+            if snapshot.buildings[index].enemy && state.health <= 0 {
+                hiddenBuildings.insert(index)
+                snapshot.buildings[index] = redactedBuildingState(forViewer: faction)
+                continue
+            }
+            guard snapshot.buildings[index].enemy,
+                  !isVisible(x: state.x, z: state.z, in: visibility) else {
+                if snapshot.buildings[index].enemy {
+                    redactHostileBuildingContents(at: index, in: &snapshot)
+                }
+                continue
+            }
+            hiddenBuildings.insert(index)
+            snapshot.buildings[index] = redactedBuildingState(forViewer: faction)
+        }
+
+        let hiddenResources = redactUnobservedResources(
+            in: &snapshot,
+            visibility: visibility,
+            knownAmounts: knownResourceAmounts
+        )
+        redactHiddenReferences(
+            in: &snapshot,
+            hiddenUnits: hiddenUnits,
+            hiddenBuildings: hiddenBuildings,
+            hiddenResources: hiddenResources
+        )
+        padEntitySlots(in: &snapshot, forViewer: faction)
+        return snapshot
+    }
+
+    private static func team(for faction: Int, in teams: [Int]) -> Int {
+        teams.indices.contains(faction) ? teams[faction] : faction
+    }
+
+    private static func factionsAreHostile(_ lhs: Int, _ rhs: Int, teams: [Int]) -> Bool {
+        team(for: lhs, in: teams) != team(for: rhs, in: teams)
+    }
+
+    private static func reveal(
+        x: Float,
+        z: Float,
+        radius: Int,
+        in grid: inout [UInt8]
+    ) {
+        let origin = cell(x: x, z: z)
+        let originX = GamePathing.cellX(origin, gridSize: GameRules.gridSize)
+        let originZ = GamePathing.cellZ(origin, gridSize: GameRules.gridSize)
+        let squaredRadius = radius * radius
+        for cellZ in max(0, originZ - radius)...min(GameRules.gridSize - 1, originZ + radius) {
+            let dz = cellZ - originZ
+            for cellX in max(0, originX - radius)...min(GameRules.gridSize - 1, originX + radius) {
+                let dx = cellX - originX
+                guard dx * dx + dz * dz <= squaredRadius else { continue }
+                grid[GamePathing.index(x: cellX, z: cellZ, gridSize: GameRules.gridSize)] =
+                    MultiplayerProtocol.visibilityVisible
+            }
+        }
+    }
+
+    private static func isVisible(x: Float, z: Float, in visibility: [UInt8]) -> Bool {
+        let positionCell = cell(x: x, z: z)
+        return visibility.indices.contains(positionCell)
+            && visibility[positionCell] == MultiplayerProtocol.visibilityVisible
+    }
+
+    private static func cell(x: Float, z: Float) -> Int {
+        GamePathing.cell(
+            for: SIMD3<Float>(x, 0, z),
+            gridSize: GameRules.gridSize,
+            terrainHalf: GameRules.terrainHalf
+        )
+    }
+
+    private static func cacheVisibleResources(
+        in snapshot: MultiplayerSnapshot,
+        visibility: [UInt8],
+        knownAmounts: inout [Int]
+    ) {
+        if knownAmounts.count != snapshot.resources.count {
+            var resized = Array(repeating: -1, count: snapshot.resources.count)
+            for index in 0..<min(knownAmounts.count, resized.count) {
+                resized[index] = knownAmounts[index]
+            }
+            knownAmounts = resized
+        }
+        for index in snapshot.resources.indices {
+            let resource = snapshot.resources[index]
+            let resourceCell = cell(x: resource.x, z: resource.z)
+            guard visibility.indices.contains(resourceCell),
+                  visibility[resourceCell] == MultiplayerProtocol.visibilityVisible else {
+                continue
+            }
+            knownAmounts[index] = resource.amount
+        }
+    }
+
+    private static func redactEconomy(
+        in snapshot: inout MultiplayerSnapshot,
+        forViewer faction: Int
+    ) {
+        let emptyStock = Array(repeating: 0, count: GameRules.resourceTypeCount)
+        let viewerStock = snapshot.factionResourceStock.indices.contains(faction)
+            ? padded(snapshot.factionResourceStock[faction], count: GameRules.resourceTypeCount)
+            : emptyStock
+        let viewerCap = snapshot.factionPopulationCaps.indices.contains(faction)
+            ? snapshot.factionPopulationCaps[faction] : 0
+        snapshot.resourceStock = viewerStock
+        snapshot.populationCap = viewerCap
+        snapshot.factionResourceStock = Array(
+            repeating: emptyStock,
+            count: MultiplayerProtocol.maxSnapshotFactions
+        )
+        snapshot.factionResourceStock[faction] = viewerStock
+        snapshot.factionPopulationCaps = Array(
+            repeating: 0,
+            count: MultiplayerProtocol.maxSnapshotFactions
+        )
+        snapshot.factionPopulationCaps[faction] = viewerCap
+    }
+
+    private static func redactHostileUnitIntent(
+        at index: Int,
+        in snapshot: inout MultiplayerSnapshot
+    ) {
+        snapshot.units[index].goal = -1
+        snapshot.units[index].order = 0
+        snapshot.units[index].attackMove = false
+        snapshot.units[index].attackTarget = -1
+        snapshot.units[index].holdPosition = false
+        snapshot.units[index].patrolStart = -1
+        snapshot.units[index].patrolEnd = -1
+        snapshot.units[index].resourceTarget = -1
+        snapshot.units[index].carrying = 0
+        snapshot.units[index].carryingKind = -1
+        snapshot.units[index].returningResource = false
+        snapshot.units[index].garrisonedIn = -1
+        snapshot.units[index].garrisonTarget = -1
+        snapshot.units[index].constructionTarget = -1
+        snapshot.units[index].workBuilding = -1
+        snapshot.units[index].workAnimation = GameUnitWorkAnimation.none.rawValue
+    }
+
+    private static func redactHostileBuildingContents(
+        at index: Int,
+        in snapshot: inout MultiplayerSnapshot
+    ) {
+        snapshot.buildings[index].garrison = []
+        snapshot.buildings[index].productionQueue = []
+        snapshot.buildings[index].productionTimer = 0
+        snapshot.buildings[index].constructionGroup = -1
+    }
+
+    private static func redactUnobservedResources(
+        in snapshot: inout MultiplayerSnapshot,
+        visibility: [UInt8],
+        knownAmounts: [Int]
+    ) -> Set<Int> {
+        var hidden: Set<Int> = []
+        for index in snapshot.resources.indices {
+            let resource = snapshot.resources[index]
+            let resourceCell = cell(x: resource.x, z: resource.z)
+            let state = visibility.indices.contains(resourceCell)
+                ? visibility[resourceCell] : MultiplayerProtocol.visibilityUnseen
+            if state == MultiplayerProtocol.visibilityExplored {
+                let amount = knownAmounts.indices.contains(index)
+                    ? max(0, knownAmounts[index]) : 0
+                snapshot.resources[index].amount = amount
+                if snapshot.resourceAmounts.indices.contains(index) {
+                    snapshot.resourceAmounts[index] = amount
+                }
+                continue
+            }
+            guard state == MultiplayerProtocol.visibilityUnseen else { continue }
+            hidden.insert(index)
+            snapshot.resources[index] = MultiplayerResourceState(
+                x: 0, y: 0, z: 0, amount: 0, kind: 0, style: 0
+            )
+            if snapshot.resourceAmounts.indices.contains(index) {
+                snapshot.resourceAmounts[index] = 0
+            }
+        }
+        return hidden
+    }
+
+    private static func redactHiddenReferences(
+        in snapshot: inout MultiplayerSnapshot,
+        hiddenUnits: Set<Int>,
+        hiddenBuildings: Set<Int>,
+        hiddenResources: Set<Int>
+    ) {
+        for index in snapshot.units.indices {
+            if hiddenUnits.contains(snapshot.units[index].attackTarget) {
+                snapshot.units[index].attackTarget = -1
+            }
+            if hiddenResources.contains(snapshot.units[index].resourceTarget) {
+                snapshot.units[index].resourceTarget = -1
+            }
+            if hiddenBuildings.contains(snapshot.units[index].garrisonedIn) {
+                snapshot.units[index].garrisonedIn = -1
+            }
+            if hiddenBuildings.contains(snapshot.units[index].garrisonTarget) {
+                snapshot.units[index].garrisonTarget = -1
+            }
+            if hiddenBuildings.contains(snapshot.units[index].constructionTarget) {
+                snapshot.units[index].constructionTarget = -1
+            }
+        }
+        for index in snapshot.buildings.indices {
+            snapshot.buildings[index].garrison.removeAll(where: hiddenUnits.contains)
+        }
+    }
+
+    private static func padEntitySlots(
+        in snapshot: inout MultiplayerSnapshot,
+        forViewer faction: Int
+    ) {
+        let unit = redactedUnitState(forViewer: faction)
+        let building = redactedBuildingState(forViewer: faction)
+        while snapshot.units.count < MultiplayerProtocol.maxSnapshotUnits {
+            snapshot.units.append(unit)
+        }
+        while snapshot.buildings.count < MultiplayerProtocol.maxSnapshotBuildings {
+            snapshot.buildings.append(building)
+        }
+    }
+
+    private static func redactedUnitState(forViewer faction: Int) -> MultiplayerUnitState {
+        MultiplayerUnitState(
+            x: 0, y: 0, z: 0, kind: 0, health: 0, enemy: false, faction: faction,
+            goal: -1, order: 0, attackMove: false, attackTarget: -1,
+            holdPosition: false, patrolStart: -1, patrolEnd: -1,
+            resourceTarget: -1, carrying: 0, carryingKind: -1,
+            returningResource: false, garrisonedIn: -1, garrisonTarget: -1,
+            constructionTarget: -1
+        )
+    }
+
+    private static func redactedBuildingState(forViewer faction: Int) -> MultiplayerBuildingState {
+        MultiplayerBuildingState(
+            x: 0, y: 0, z: 0, kind: 0, level: 1, health: 0,
+            enemy: false, faction: faction, garrison: [], productionQueue: [],
+            productionTimer: 0, constructionProgress: 1, rotationY: 0,
+            constructionGroup: -1
+        )
+    }
+
+    private static func padded(_ values: [Int], count: Int) -> [Int] {
+        Array((values + Array(repeating: 0, count: max(0, count - values.count))).prefix(count))
+    }
+}
+
 public final class GameSimulation {
     public static let fixedTick: Float = 1.0 / 60.0
 
@@ -27,6 +358,12 @@ public final class GameSimulation {
     public private(set) var frame = 0
     public private(set) var match: GameMatchState = .running
     public private(set) var isReplica = false
+    public private(set) var visibilityViewerFaction: Int
+
+    public var visibility: [UInt8] {
+        guard visibilityByFaction.indices.contains(visibilityViewerFaction) else { return [] }
+        return visibilityByFaction[visibilityViewerFaction]
+    }
 
     public var enemyAIEnabled = true
     public var aiDifficulty: GameAIDifficulty
@@ -40,12 +377,24 @@ public final class GameSimulation {
     private var buildingIncomeTimer: Float = 0
     private var enemyThinkTimer: Float
     private var enemyAttackTimer: Float
+    private var visibilityByFaction: [[UInt8]]
+    private var knownResourceAmountsByFaction: [[Int]]
+
+    private static let unitSightRadius = 11
+    private static let buildingSightRadius = 18
 
     public init(
         initialUnitCount: Int = GameRules.defaultUnitCount,
-        aiDifficulty: GameAIDifficulty = .medio
+        aiDifficulty: GameAIDifficulty = .medio,
+        visibilityViewerFaction: Int = GameRules.playerFaction,
+        startingResourceStock: [Int] = [],
+        initialWorld: GameWorld? = nil
     ) {
-        let world = GameWorldBuilder.makeWorld(initialUnitCount: initialUnitCount)
+        precondition(
+            (0..<MultiplayerProtocol.maxSnapshotFactions).contains(visibilityViewerFaction),
+            "Visibility viewer faction is outside the supported range"
+        )
+        let world = initialWorld ?? GameWorldBuilder.makeWorld(initialUnitCount: initialUnitCount)
         terrainHeights = world.terrainHeights
         terrainWater = world.terrainWater
         terrainObstacles = world.terrainObstacles
@@ -56,7 +405,13 @@ public final class GameSimulation {
         units = world.units
         buildings = world.buildings
         resourceNodes = world.resources
-        resourceStock = Array(repeating: 0, count: GameRules.resourceTypeCount)
+        resourceStock = Array(startingResourceStock.prefix(GameRules.resourceTypeCount)).map {
+            min(MultiplayerProtocol.maxResourceAmount, max(0, $0))
+        }
+        resourceStock += Array(
+            repeating: 0,
+            count: GameRules.resourceTypeCount - resourceStock.count
+        )
         let enemyResources = GameRules.enemyStartingResources.map {
             Int(Float($0) * aiDifficulty.startingResourcesMultiplier)
         }
@@ -76,6 +431,16 @@ public final class GameSimulation {
         self.aiDifficulty = aiDifficulty
         enemyThinkTimer = aiDifficulty.thinkInterval
         enemyAttackTimer = aiDifficulty.attackDelay
+        self.visibilityViewerFaction = visibilityViewerFaction
+        visibilityByFaction = Array(
+            repeating: Array(repeating: MultiplayerProtocol.visibilityUnseen, count: GameRules.cellCount),
+            count: MultiplayerProtocol.maxSnapshotFactions
+        )
+        knownResourceAmountsByFaction = Array(
+            repeating: Array(repeating: -1, count: resourceNodes.count),
+            count: MultiplayerProtocol.maxSnapshotFactions
+        )
+        refreshVisibility(for: visibilityViewerFaction)
     }
 
     public func apply(_ command: MultiplayerCommand) {
@@ -97,6 +462,8 @@ public final class GameSimulation {
         tick()
     }
 
+    /// Complete local state for the trusted authority. Remote players must receive
+    /// `makeSnapshot(forViewer:)` so hidden hostile state is not disclosed.
     public func makeSnapshot() -> MultiplayerSnapshot {
         MultiplayerSnapshot(
             frame: frame,
@@ -110,7 +477,10 @@ public final class GameSimulation {
                     resourceTarget: $0.resourceTarget, carrying: $0.carrying,
                     carryingKind: $0.carryingKind, returningResource: $0.returningResource,
                     garrisonedIn: $0.garrisonedIn, garrisonTarget: $0.garrisonTarget,
-                    constructionTarget: $0.constructionTarget
+                    constructionTarget: $0.constructionTarget,
+                    workBuilding: $0.workBuilding,
+                    facing: $0.facing,
+                    workAnimation: $0.workAnimation
                 )
             },
             buildings: buildings.map {
@@ -139,6 +509,41 @@ public final class GameSimulation {
         )
     }
 
+    /// Keeps entity slots stable because multiplayer commands use array indices as IDs.
+    /// Fixed-size placeholder slots also hide hostile production while units are unseen.
+    public func makeSnapshot(forViewer faction: Int) -> MultiplayerSnapshot {
+        precondition(
+            (0..<MultiplayerProtocol.maxSnapshotFactions).contains(faction),
+            "Snapshot viewer faction is outside the supported range"
+        )
+        refreshVisibility(for: faction)
+        let viewerVisibility = visibilityByFaction[faction]
+        var knownAmounts = knownResourceAmountsByFaction[faction]
+        let snapshot = MultiplayerSnapshotPrivacy.redactedSnapshot(
+            makeSnapshot(),
+            visibility: viewerVisibility,
+            knownResourceAmounts: &knownAmounts,
+            forViewer: faction
+        )
+        knownResourceAmountsByFaction[faction] = knownAmounts
+        return snapshot
+    }
+
+    public func setVisibilityViewerFaction(_ faction: Int) {
+        guard (0..<MultiplayerProtocol.maxSnapshotFactions).contains(faction) else { return }
+        visibilityViewerFaction = faction
+        refreshVisibility(for: faction)
+    }
+
+    public func visibilityState(at cell: Int) -> UInt8 {
+        guard visibility.indices.contains(cell) else { return MultiplayerProtocol.visibilityUnseen }
+        return visibility[cell]
+    }
+
+    public func isVisible(cell: Int) -> Bool {
+        visibilityState(at: cell) == MultiplayerProtocol.visibilityVisible
+    }
+
     public func applySnapshot(_ snapshot: MultiplayerSnapshot) {
         guard snapshot.isValid else { return }
         units = snapshot.units.map {
@@ -151,7 +556,10 @@ public final class GameSimulation {
                 resourceTarget: $0.resourceTarget, carrying: $0.carrying,
                 carryingKind: $0.carryingKind, returningResource: $0.returningResource,
                 garrisonedIn: $0.garrisonedIn, garrisonTarget: $0.garrisonTarget,
-                constructionTarget: $0.constructionTarget
+                constructionTarget: $0.constructionTarget,
+                workBuilding: $0.workBuilding ?? -1,
+                facing: $0.facing ?? 0,
+                workAnimation: $0.workAnimation ?? GameUnitWorkAnimation.none.rawValue
             )
         }
         buildings = snapshot.buildings.map {
@@ -193,14 +601,35 @@ public final class GameSimulation {
                 factionResourceStock[faction], count: GameRules.resourceTypeCount
             )
         }
-        factionResourceStock[GameRules.playerFaction] = resourceStock
-        factionPopulationCaps[GameRules.playerFaction] = populationCap
+        let stockFaction = snapshot.visibility.isEmpty
+            ? GameRules.playerFaction : snapshot.visibilityViewerFaction
+        factionResourceStock[stockFaction] = resourceStock
+        factionPopulationCaps[stockFaction] = populationCap
         nextOrder = max(1, (units.map(\.order).filter { $0 > 0 }.max() ?? 0) + 1)
         nextConstructionGroup = max(1, (buildings.map(\.constructionGroup).max() ?? 0) + 1)
         pendingCommands.removeAll(keepingCapacity: true)
         accumulator = 0
         match = .running
         isReplica = true
+        visibilityByFaction = Array(
+            repeating: Array(repeating: MultiplayerProtocol.visibilityUnseen, count: GameRules.cellCount),
+            count: MultiplayerProtocol.maxSnapshotFactions
+        )
+        knownResourceAmountsByFaction = Array(
+            repeating: Array(repeating: -1, count: resourceNodes.count),
+            count: MultiplayerProtocol.maxSnapshotFactions
+        )
+        if snapshot.visibility.isEmpty {
+            visibilityViewerFaction = -1
+        } else {
+            visibilityViewerFaction = snapshot.visibilityViewerFaction
+            visibilityByFaction[visibilityViewerFaction] = snapshot.visibility
+            cacheObservedResourceAmounts(
+                for: visibilityViewerFaction,
+                visibility: snapshot.visibility,
+                includeExplored: true
+            )
+        }
         refreshBlockedCells()
         flowsDirty = true
     }
@@ -219,6 +648,7 @@ public final class GameSimulation {
         planUnitSteps()
         moveUnits(dt: Self.fixedTick, holding: holding)
         checkMatchEnd()
+        refreshVisibility(for: visibilityViewerFaction)
     }
 
     private func drainCommands() {
@@ -260,6 +690,7 @@ public final class GameSimulation {
                 workers: command.units
             )
         case "gather": assignWorkers(command.units, toResource: command.target)
+        case "assignFood": assignWorkers(command.units, toFoodBuilding: command.building)
         case "garrison": garrison(command.units, in: command.building)
         case "produce": queueUnit(command.unitKind, in: command.building)
         case "unitUpgrade": upgradeUnit(command.unitKind, in: command.building)
@@ -336,11 +767,8 @@ public final class GameSimulation {
         })
         for index in units.indices where isMobile(index) && units[index].goal >= 0 && units[index].path.isEmpty {
             let current = cell(for: units[index].position)
-            if current == units[index].goal {
-                finishOrder(index, at: current)
-                continue
-            }
-            guard let flow = flows[units[index].order] else { continue }
+            if finishFlowArrival(index, at: current) { continue }
+            guard let flow = pathFlow(for: index, at: current) else { continue }
             reserved.remove(current)
             if let next = GamePathing.nextFlowCell(
                 from: current, goal: units[index].goal, flow: flow,
@@ -365,9 +793,7 @@ public final class GameSimulation {
                 units[index].lastCell = cell(for: units[index].position)
                 units[index].position = next
                 units[index].path.removeFirst()
-                if cell(for: units[index].position) == units[index].goal {
-                    finishOrder(index, at: units[index].goal)
-                }
+                _ = finishFlowArrival(index, at: cell(for: units[index].position))
             } else {
                 let distanceToMove = min(5 * dt, distance)
                 units[index].position.x += delta.x / distance * distanceToMove
@@ -377,10 +803,45 @@ public final class GameSimulation {
         }
     }
 
+    private func finishFlowArrival(_ index: Int, at cell: Int) -> Bool {
+        let oldGoal = units[index].goal
+        guard oldGoal >= 0 else { return false }
+        if cell != oldGoal {
+            guard canSwapFormationGoal(index),
+                  let flow = flows[units[index].order], flow.indices.contains(cell), flow[cell] == 0,
+                  let owner = units.indices.first(where: {
+                      $0 != index && isMobile($0) && units[$0].order == units[index].order
+                          && units[$0].goal == cell && canSwapFormationGoal($0)
+                  }) else { return false }
+            units[owner].goal = oldGoal
+        }
+        finishOrder(index, at: cell)
+        return true
+    }
+
+    private func pathFlow(for index: Int, at current: Int) -> [Int]? {
+        guard let shared = flows[units[index].order] else { return nil }
+        guard current != units[index].goal,
+              shared.indices.contains(current), shared[current] == 0,
+              !canSwapFormationGoal(index) else { return shared }
+        return GamePathing.makeFlow(
+            goals: [units[index].goal], blocked: blockedCells,
+            gridSize: GameRules.gridSize
+        )
+    }
+
+    private func canSwapFormationGoal(_ index: Int) -> Bool {
+        let unit = units[index]
+        return unit.order > 0 && unit.patrolStart < 0 && unit.patrolEnd < 0
+            && unit.resourceTarget < 0 && unit.garrisonTarget < 0
+            && unit.constructionTarget < 0
+    }
+
     private func finishOrder(_ index: Int, at cell: Int) {
         if finishConstructionTrip(index, at: cell) { return }
         if finishGarrisonTrip(index) { return }
         if finishGatheringTrip(index) { return }
+        if finishFoodWorkTrip(index) { return }
         if units[index].patrolStart >= 0, units[index].patrolEnd >= 0 {
             let next = cell == units[index].patrolEnd
                 ? units[index].patrolStart : units[index].patrolEnd
@@ -393,6 +854,25 @@ public final class GameSimulation {
         }
         clearOrder(index)
         flowsDirty = true
+    }
+
+    private func finishFoodWorkTrip(_ index: Int) -> Bool {
+        let building = units[index].workBuilding
+        guard building >= 0 else { return false }
+        guard buildingIsComplete(building),
+              buildings[building].faction == GameRules.playerFaction,
+              buildings[building].kind == GameRules.fieldKind
+                || buildings[building].kind == GameRules.livestockKind else {
+            clearOrder(index)
+            return true
+        }
+        let workAnimation = buildings[building].kind == GameRules.fieldKind
+            ? GameUnitWorkAnimation.farm.rawValue
+            : GameUnitWorkAnimation.livestock.rawValue
+        clearOrder(index)
+        units[index].workBuilding = building
+        units[index].workAnimation = workAnimation
+        return true
     }
 
     private func clearOrder(_ index: Int) {
@@ -424,9 +904,8 @@ public final class GameSimulation {
         let workers = friendlyWorkers(from: requested)
         guard !workers.isEmpty, canPay(GameRules.buildingCost[kind]) else { return }
         let occupied = occupiedCells(excluding: Set(workers))
-        guard let site = nearestBuildCell(to: cell(for: point), kind: kind, yaw: 0, occupied: occupied) else {
-            return
-        }
+        let site = cell(for: point)
+        guard buildSiteIsValid(kind: kind, center: site, yaw: 0, occupied: occupied) else { return }
         pay(GameRules.buildingCost[kind])
         let group = nextConstructionGroup
         nextConstructionGroup += 1
@@ -535,26 +1014,105 @@ public final class GameSimulation {
     }
 
     private func assignConstructionWorkers(_ workers: [Int], sites: [Int]) {
-        guard !workers.isEmpty, !sites.isEmpty else { return }
-        var reserved = occupiedCells(excluding: Set(workers))
+        let activeSites = sites.filter(constructionSiteIsActive).sorted()
+        guard !workers.isEmpty, !activeSites.isEmpty else { return }
+        let workerSet = Set(workers)
+        var reserved = occupiedCells(excluding: workerSet)
+        let activeSiteSet = Set(activeSites)
+        var siteLoads: [Int: Int] = [:]
+        for index in units.indices where !workerSet.contains(index) {
+            let target = units[index].constructionTarget
+            if activeSiteSet.contains(target) { siteLoads[target, default: 0] += 1 }
+        }
         let order = takeOrder()
-        for worker in workers {
-            let candidates = sites.compactMap { site -> (site: Int, goal: Int, distance: Float)? in
+        for worker in workers.sorted() {
+            let candidates = activeSites.compactMap {
+                site -> (site: Int, goal: Int, load: Int, distance: Float)? in
                 guard let goal = constructionApproachCell(worker: worker, building: site, reserved: reserved) else {
                     return nil
                 }
-                return (site, goal, squaredDistance(units[worker].position, center(of: goal)))
+                return (
+                    site, goal, siteLoads[site, default: 0],
+                    squaredDistance(units[worker].position, center(of: goal))
+                )
             }
             guard let assignment = candidates.min(by: {
-                $0.distance == $1.distance ? $0.site < $1.site : $0.distance < $1.distance
-            }) else { continue }
-            clearOrder(worker)
-            units[worker].goal = assignment.goal
-            units[worker].order = order
-            units[worker].constructionTarget = assignment.site
+                if $0.load != $1.load { return $0.load < $1.load }
+                if $0.distance != $1.distance { return $0.distance < $1.distance }
+                return $0.site < $1.site
+            }) else {
+                clearOrder(worker)
+                continue
+            }
+            startConstructionTrip(
+                worker, building: assignment.site, goal: assignment.goal, order: order
+            )
             reserved.insert(assignment.goal)
+            siteLoads[assignment.site, default: 0] += 1
         }
         flowsDirty = true
+    }
+
+    private func startConstructionTrip(_ worker: Int, building: Int, goal: Int, order: Int) {
+        clearOrder(worker)
+        units[worker].goal = goal
+        units[worker].order = order
+        units[worker].constructionTarget = building
+        let start = cell(for: units[worker].position)
+        let allowed = constructionEscapeCells(for: building, containing: start)
+        guard allowed.contains(start) else { return }
+        units[worker].path = constructionEscapePath(
+            from: start, to: goal, allowed: allowed
+        ).map(center(of:))
+    }
+
+    private func constructionEscapeCells(for building: Int, containing start: Int) -> Set<Int> {
+        guard buildings.indices.contains(building) else { return [] }
+        let group = buildings[building].constructionGroup
+        let sites = group >= 0 ? buildings.indices.filter {
+            constructionSiteIsActive($0) && buildings[$0].constructionGroup == group
+        } : [building]
+        var footprint: Set<Int> = []
+        for site in sites {
+            let cells = GameWorldBuilder.buildingFootprintCells(
+                kind: buildings[site].kind,
+                center: cell(for: buildings[site].position),
+                yaw: buildings[site].rotationY
+            )
+            if site == building || cells.contains(start) { footprint.formUnion(cells) }
+        }
+        return footprint
+    }
+
+    private func constructionEscapePath(from start: Int, to goal: Int, allowed: Set<Int>) -> [Int] {
+        let blocked = blockedCells.subtracting(allowed)
+        var queue = [start]
+        var seen: Set<Int> = [start]
+        var parent: [Int: Int] = [:]
+        var head = 0
+        while head < queue.count, !seen.contains(goal) {
+            let current = queue[head]
+            head += 1
+            for next in GamePathing.openNeighbors(
+                of: current, blocked: blocked, gridSize: GameRules.gridSize
+            ) where seen.insert(next).inserted {
+                parent[next] = current
+                queue.append(next)
+            }
+        }
+        guard seen.contains(goal) else { return [] }
+        var path: [Int] = []
+        var current = goal
+        while current != start, let previous = parent[current] {
+            path.append(current)
+            current = previous
+        }
+        return path.reversed()
+    }
+
+    private func constructionSiteIsActive(_ building: Int) -> Bool {
+        buildings.indices.contains(building) && buildings[building].health > 0
+            && buildings[building].constructionProgress < 1
     }
 
     private func constructionApproachCell(worker: Int, building: Int, reserved: Set<Int>) -> Int? {
@@ -588,12 +1146,9 @@ public final class GameSimulation {
             return true
         }
         guard unitCell(cell, touchesBuilding: building) else {
-            var reserved = occupiedCells(excluding: [index])
+            let reserved = occupiedCells(excluding: [index])
             if let goal = constructionApproachCell(worker: index, building: building, reserved: reserved) {
-                units[index].goal = goal
-                units[index].order = takeOrder()
-                units[index].path = []
-                reserved.insert(goal)
+                startConstructionTrip(index, building: building, goal: goal, order: takeOrder())
                 flowsDirty = true
             } else {
                 clearOrder(index)
@@ -627,11 +1182,25 @@ public final class GameSimulation {
             if progress >= 1 { completed.append(building) }
         }
         for building in completed {
-            for index in units.indices where units[index].constructionTarget == building {
-                clearOrder(index)
-            }
+            releaseConstructionWorkers(from: building)
         }
         if !completed.isEmpty { flowsDirty = true }
+    }
+
+    private func releaseConstructionWorkers(from building: Int) {
+        let workers = units.indices.filter {
+            isMobile($0) && units[$0].constructionTarget == building
+        }
+        guard !workers.isEmpty else { return }
+        let group = buildings.indices.contains(building) ? buildings[building].constructionGroup : -1
+        let nextSites = group >= 0 ? buildings.indices.filter {
+            buildings[$0].constructionGroup == group && constructionSiteIsActive($0)
+        } : []
+        if nextSites.isEmpty {
+            for worker in workers { clearOrder(worker) }
+            return
+        }
+        assignConstructionWorkers(workers, sites: nextSites)
     }
 
     private func unitCell(_ unitCell: Int, touchesBuilding building: Int) -> Bool {
@@ -769,6 +1338,38 @@ public final class GameSimulation {
             units[index].goal = goal
             units[index].order = order
             units[index].garrisonTarget = building
+        }
+        flowsDirty = true
+    }
+
+    private func assignWorkers(_ requested: [Int], toFoodBuilding building: Int) {
+        guard buildingIsComplete(building),
+              buildings[building].faction == GameRules.playerFaction,
+              buildings[building].kind == GameRules.fieldKind
+                || buildings[building].kind == GameRules.livestockKind else {
+            return
+        }
+        let workers = friendlyWorkers(from: requested).sorted {
+            let left = squaredDistance(units[$0].position, buildings[building].position)
+            let right = squaredDistance(units[$1].position, buildings[building].position)
+            return left == right ? $0 < $1 : left < right
+        }
+        guard !workers.isEmpty else { return }
+        var reserved = occupiedCells(excluding: Set(workers))
+        let goals = GamePathing.formationGoals(
+            count: workers.count,
+            around: buildings[building].position,
+            blocked: blockedCells,
+            reserved: &reserved,
+            gridSize: GameRules.gridSize,
+            terrainHalf: GameRules.terrainHalf
+        )
+        let order = takeOrder()
+        for (worker, goal) in zip(workers, goals) {
+            clearOrder(worker)
+            units[worker].goal = goal
+            units[worker].order = order
+            units[worker].workBuilding = building
         }
         flowsDirty = true
     }
@@ -946,11 +1547,26 @@ public final class GameSimulation {
         cost.indices.allSatisfy { $0 < resourceStock.count && resourceStock[$0] >= cost[$0] }
     }
 
+    private func canFactionPay(_ cost: [Int], faction: Int) -> Bool {
+        ensureFaction(faction)
+        return cost.indices.allSatisfy {
+            $0 < factionResourceStock[faction].count
+                && factionResourceStock[faction][$0] >= cost[$0]
+        }
+    }
+
     private func pay(_ cost: [Int]) {
         ensureFaction(GameRules.playerFaction)
         for kind in cost.indices where kind < resourceStock.count {
             resourceStock[kind] -= cost[kind]
             factionResourceStock[GameRules.playerFaction][kind] = resourceStock[kind]
+        }
+    }
+
+    private func payFaction(_ cost: [Int], faction: Int) {
+        ensureFaction(faction)
+        for kind in cost.indices where kind < factionResourceStock[faction].count {
+            factionResourceStock[faction][kind] -= cost[kind]
         }
     }
 
@@ -1072,7 +1688,9 @@ public final class GameSimulation {
                 units[target].health -= damage
                 if units[target].health <= 0 {
                     killUnit(target)
-                } else if units[target].attackTarget < 0 && !units[target].holdPosition {
+                } else if units[target].attackTarget < 0 && !units[target].holdPosition
+                    && (units[target].faction == GameRules.playerFaction
+                        || units[target].kind != GameRules.workerKind) {
                     units[target].attackTarget = index
                     units[target].attackMove = true
                 }
@@ -1180,7 +1798,10 @@ public final class GameSimulation {
             killUnit(unit)
         }
         buildings[index].garrison = []
-        for unit in units.indices where units[unit].constructionTarget == index { clearOrder(unit) }
+        for unit in units.indices where units[unit].constructionTarget == index
+            || units[unit].workBuilding == index {
+            clearOrder(unit)
+        }
         refreshBlockedCells()
         flowsDirty = true
     }
@@ -1205,7 +1826,9 @@ public final class GameSimulation {
             && (index + frame).isMultiple(of: GameRules.targetAcquireSlices)
             && !units[index].holdPosition && units[index].constructionTarget < 0
             && units[index].workBuilding < 0 && units[index].goal < 0
-            && units[index].attackTarget < 0 {
+            && units[index].attackTarget < 0
+            && (units[index].faction == GameRules.playerFaction
+                || units[index].kind != GameRules.workerKind) {
             guard let target = nearestHostileUnit(
                 to: units[index].position, faction: units[index].faction, range: 11
             ) else { continue }
@@ -1222,30 +1845,50 @@ public final class GameSimulation {
         guard enemyThinkTimer <= 0 else { return }
         enemyThinkTimer += aiDifficulty.thinkInterval
 
+        var issuedAttack = false
         for faction in activeEnemyFactions() {
             ensureFaction(faction)
+            keepEnemyWorkersOutOfAttack(faction: faction)
             addEnemyIncome(faction: faction)
+            resumeAbandonedEnemyConstruction(faction: faction)
+            ensureEnemyProductionBuilding(faction: faction)
+            queueEnemyMilitary(faction: faction)
             guard enemyAttackTimer <= 0 else { continue }
-            let group = units.indices.filter { isMobile($0) && units[$0].faction == faction }
-            let targets = units.indices.filter {
-                isMobile($0) && factionsAreHostile(faction, units[$0].faction)
+            let military = units.indices.filter {
+                isMobile($0) && units[$0].faction == faction
+                    && units[$0].kind != GameRules.workerKind
             }
-            func groupDistance(to target: Int) -> Float {
-                group.map { squaredDistance(units[$0].position, units[target].position) }.min()
-                    ?? Float.greatestFiniteMagnitude
-            }
-            guard !group.isEmpty,
-                  let target = targets.min(by: {
-                      let left = groupDistance(to: $0)
-                      let right = groupDistance(to: $1)
-                      return left == right ? $0 < $1 : left < right
-                  }) else { continue }
-            setFactionOrder(group, target: units[target].position, attackTarget: target)
+            guard !military.isEmpty,
+                  let target = enemyStrategicTarget(for: military, faction: faction) else { continue }
+            let nearby = target.distanceSquared
+                <= aiDifficulty.attackDistanceThreshold * aiDifficulty.attackDistanceThreshold
+            guard nearby || military.count >= aiDifficulty.minMilitaryForAttack else { continue }
+            setFactionOrder(military, target: target.position, attackTarget: target.unit)
+            issuedAttack = true
+        }
+        if issuedAttack {
+            enemyAttackTimer = max(aiDifficulty.thinkInterval, aiDifficulty.attackDelay * 0.25)
         }
     }
 
     private func activeEnemyFactions() -> [Int] {
-        Set(units.filter { $0.health > 0 && $0.faction != GameRules.playerFaction }.map(\.faction)).sorted()
+        var factions = Set(units.filter {
+            $0.health > 0 && $0.faction != GameRules.playerFaction
+        }.map(\.faction))
+        factions.formUnion(buildings.filter {
+            $0.health > 0 && $0.faction != GameRules.playerFaction
+        }.map(\.faction))
+        return factions.sorted()
+    }
+
+    private func keepEnemyWorkersOutOfAttack(faction: Int) {
+        for index in units.indices where isMobile(index) && units[index].faction == faction
+            && units[index].kind == GameRules.workerKind
+            && units[index].constructionTarget < 0
+            && (units[index].attackMove || units[index].attackTarget >= 0) {
+            clearOrder(index)
+            flowsDirty = true
+        }
     }
 
     private func addEnemyIncome(faction: Int) {
@@ -1253,14 +1896,168 @@ public final class GameSimulation {
             $0 + ($1.faction == faction && $1.health > 0 && $1.kind == GameRules.workerKind ? 1 : 0)
         }
         let multiplier = aiDifficulty.incomeMultiplier
-        factionResourceStock[faction][GameRules.food] += Int(Float(8 + workers * 2) * multiplier)
-        factionResourceStock[faction][GameRules.wood] += Int(Float(10 + workers) * multiplier)
-        factionResourceStock[faction][GameRules.stone] += Int(4 * multiplier)
-        factionResourceStock[faction][GameRules.gold] += Int(2 * multiplier)
+        let income = [
+            Int(Float(8 + workers * 2) * multiplier),
+            Int(Float(10 + workers) * multiplier),
+            Int(4 * multiplier),
+            Int(2 * multiplier)
+        ]
+        for kind in income.indices {
+            factionResourceStock[faction][kind] = min(
+                MultiplayerProtocol.maxResourceAmount,
+                factionResourceStock[faction][kind] + income[kind]
+            )
+        }
+    }
+
+    private func resumeAbandonedEnemyConstruction(faction: Int) {
+        let assigned = Set(units.indices.compactMap { index -> Int? in
+            guard isMobile(index), units[index].faction == faction,
+                  constructionSiteIsActive(units[index].constructionTarget) else { return nil }
+            return units[index].constructionTarget
+        })
+        let sites = buildings.indices.filter {
+            buildings[$0].faction == faction && constructionSiteIsActive($0)
+                && !assigned.contains($0)
+        }.sorted()
+        guard !sites.isEmpty else { return }
+
+        let workers = units.indices.filter {
+            isMobile($0) && units[$0].faction == faction
+                && units[$0].kind == GameRules.workerKind
+                && units[$0].constructionTarget < 0 && units[$0].workBuilding < 0
+        }.sorted()
+        let buildersPerSite = max(1, Int((2 / aiDifficulty.buildTimerMultiplier).rounded()))
+        assignConstructionWorkers(
+            Array(workers.prefix(buildersPerSite * sites.count)),
+            sites: sites
+        )
+    }
+
+    private func ensureEnemyProductionBuilding(faction: Int) {
+        guard let militaryKind = (1..<GameRules.unitTypeCount).first,
+              let buildingKind = GameRules.buildingProduces.firstIndex(where: {
+                  $0.contains(militaryKind)
+              }),
+              !buildings.contains(where: {
+                  $0.health > 0 && $0.faction == faction && $0.kind == buildingKind
+              }),
+              buildings.count < GameRules.maxBuildingCount,
+              canFactionPay(GameRules.buildingCost[buildingKind], faction: faction) else { return }
+        let workers = units.indices.filter {
+            isMobile($0) && units[$0].faction == faction
+                && units[$0].kind == GameRules.workerKind
+                && units[$0].constructionTarget < 0
+        }.sorted()
+        guard !workers.isEmpty, let base = enemyBasePosition(faction: faction) else { return }
+        let requestedBuilders = max(1, Int((2 / aiDifficulty.buildTimerMultiplier).rounded()))
+        let builders = Array(workers.prefix(requestedBuilders))
+        let occupied = occupiedCells(excluding: Set(builders))
+        guard let site = nearestBuildCell(
+            to: cell(for: base), kind: buildingKind, yaw: 0, occupied: occupied
+        ) else { return }
+
+        payFaction(GameRules.buildingCost[buildingKind], faction: faction)
+        let group = nextConstructionGroup
+        nextConstructionGroup += 1
+        buildings.append(GameBuilding(
+            position: center(of: site), kind: buildingKind, health: 0.10,
+            enemy: factionsAreHostile(faction, GameRules.playerFaction), faction: faction,
+            constructionProgress: 0, constructionGroup: group
+        ))
+        let building = buildings.count - 1
+        refreshBlockedCells()
+        assignConstructionWorkers(builders, sites: [building])
+        flowsDirty = true
+    }
+
+    private func enemyBasePosition(faction: Int) -> SIMD3<Float>? {
+        if let base = buildings.first(where: {
+            $0.health > 0 && $0.faction == faction && $0.kind == 0
+        }) {
+            return base.position
+        }
+        let members = units.filter { $0.health > 0 && $0.faction == faction }
+        guard !members.isEmpty else {
+            return buildings.first(where: { $0.health > 0 && $0.faction == faction })?.position
+        }
+        let sum = members.reduce(SIMD3<Float>.zero) { $0 + $1.position }
+        return sum / Float(members.count)
+    }
+
+    private func queueEnemyMilitary(faction: Int) {
+        let producers = buildings.indices.filter {
+            buildingIsComplete($0) && buildings[$0].faction == faction
+                && GameRules.buildingProduces[buildings[$0].kind].contains(where: {
+                    $0 != GameRules.workerKind
+                })
+        }.sorted()
+        for building in producers {
+            guard buildings[building].productionQueue.count < GameRules.productionQueueLimit,
+                  units.count < GameRules.maxUnitCount,
+                  usedPopulation(faction: faction) < factionPopulationCaps[faction] else { continue }
+            let kinds = GameRules.buildingProduces[buildings[building].kind]
+                .filter { $0 != GameRules.workerKind }
+                .sorted {
+                    let left = enemyMilitaryCount(kind: $0, faction: faction)
+                    let right = enemyMilitaryCount(kind: $1, faction: faction)
+                    return left == right ? $0 < $1 : left < right
+                }
+            guard let kind = kinds.first(where: {
+                canFactionPay(GameRules.unitCost[$0], faction: faction)
+            }) else { continue }
+            payFaction(GameRules.unitCost[kind], faction: faction)
+            buildings[building].productionQueue.append(kind)
+            if buildings[building].productionQueue.count == 1 {
+                buildings[building].productionTimer = unitBuildTime(kind, in: building)
+            }
+        }
+    }
+
+    private func enemyMilitaryCount(kind: Int, faction: Int) -> Int {
+        let unitsOfKind = units.reduce(0) {
+            $0 + ($1.health > 0 && $1.faction == faction && $1.kind == kind ? 1 : 0)
+        }
+        return buildings.reduce(unitsOfKind) { count, building in
+            guard building.faction == faction else { return count }
+            return count + building.productionQueue.filter { $0 == kind }.count
+        }
+    }
+
+    private func enemyStrategicTarget(
+        for military: [Int],
+        faction: Int
+    ) -> (position: SIMD3<Float>, unit: Int, distanceSquared: Float)? {
+        func distance(to position: SIMD3<Float>) -> Float {
+            military.map { squaredDistance(units[$0].position, position) }.min()
+                ?? Float.greatestFiniteMagnitude
+        }
+        let hostileUnits = units.indices.filter {
+            isMobile($0) && factionsAreHostile(faction, units[$0].faction)
+        }
+        if let target = hostileUnits.min(by: {
+            let left = distance(to: units[$0].position)
+            let right = distance(to: units[$1].position)
+            return left == right ? $0 < $1 : left < right
+        }) {
+            return (units[target].position, target, distance(to: units[target].position))
+        }
+        let hostileBuildings = buildings.indices.filter {
+            buildings[$0].health > 0 && factionsAreHostile(faction, buildings[$0].faction)
+        }
+        guard let target = hostileBuildings.min(by: {
+            let left = distance(to: buildings[$0].position)
+            let right = distance(to: buildings[$1].position)
+            return left == right ? $0 < $1 : left < right
+        }) else { return nil }
+        return (buildings[target].position, -1, distance(to: buildings[target].position))
     }
 
     private func setFactionOrder(_ indices: [Int], target: SIMD3<Float>, attackTarget: Int) {
-        let selected = indices.filter { isMobile($0) }.sorted()
+        let selected = indices.filter {
+            isMobile($0) && units[$0].kind != GameRules.workerKind
+        }.sorted()
+        guard !selected.isEmpty else { return }
         var reserved = occupiedCells(excluding: Set(selected))
         let goals = GamePathing.formationGoals(
             count: selected.count, around: target, blocked: blockedCells,
@@ -1300,6 +2097,75 @@ public final class GameSimulation {
             if units[index].goal >= 0 { occupied.insert(units[index].goal) }
         }
         return occupied
+    }
+
+    private func refreshVisibility(for faction: Int) {
+        guard visibilityByFaction.indices.contains(faction), factionTeams.indices.contains(faction) else {
+            return
+        }
+        var grid = visibilityByFaction[faction]
+        for index in grid.indices where grid[index] == MultiplayerProtocol.visibilityVisible {
+            grid[index] = MultiplayerProtocol.visibilityExplored
+        }
+
+        let viewerTeam = factionTeams[faction]
+        for unit in units where unit.health > 0 && unit.garrisonedIn < 0
+            && factionTeams.indices.contains(unit.faction)
+            && factionTeams[unit.faction] == viewerTeam {
+            reveal(unit.position, radius: Self.unitSightRadius, in: &grid)
+        }
+        for building in buildings where building.health > 0
+            && factionTeams.indices.contains(building.faction)
+            && factionTeams[building.faction] == viewerTeam {
+            reveal(building.position, radius: Self.buildingSightRadius, in: &grid)
+        }
+        visibilityByFaction[faction] = grid
+        cacheObservedResourceAmounts(for: faction, visibility: grid)
+    }
+
+    private func cacheObservedResourceAmounts(
+        for faction: Int,
+        visibility: [UInt8],
+        includeExplored: Bool = false
+    ) {
+        guard knownResourceAmountsByFaction.indices.contains(faction) else { return }
+        if knownResourceAmountsByFaction[faction].count != resourceNodes.count {
+            var resized = Array(repeating: -1, count: resourceNodes.count)
+            let old = knownResourceAmountsByFaction[faction]
+            for index in 0..<min(old.count, resized.count) { resized[index] = old[index] }
+            knownResourceAmountsByFaction[faction] = resized
+        }
+        for index in resourceNodes.indices {
+            let resourceCell = cell(for: resourceNodes[index].position)
+            guard visibility.indices.contains(resourceCell) else { continue }
+            let state = visibility[resourceCell]
+            guard state == MultiplayerProtocol.visibilityVisible
+                    || (includeExplored && state == MultiplayerProtocol.visibilityExplored) else {
+                continue
+            }
+            knownResourceAmountsByFaction[faction][index] = resourceNodes[index].amount
+        }
+    }
+
+    private func reveal(_ position: SIMD3<Float>, radius: Int, in grid: inout [UInt8]) {
+        let origin = cell(for: position)
+        let originX = GamePathing.cellX(origin, gridSize: GameRules.gridSize)
+        let originZ = GamePathing.cellZ(origin, gridSize: GameRules.gridSize)
+        let squaredRadius = radius * radius
+        let minimumX = max(0, originX - radius)
+        let maximumX = min(GameRules.gridSize - 1, originX + radius)
+        let minimumZ = max(0, originZ - radius)
+        let maximumZ = min(GameRules.gridSize - 1, originZ + radius)
+
+        for z in minimumZ...maximumZ {
+            let dz = z - originZ
+            for x in minimumX...maximumX {
+                let dx = x - originX
+                guard dx * dx + dz * dz <= squaredRadius else { continue }
+                grid[GamePathing.index(x: x, z: z, gridSize: GameRules.gridSize)] =
+                    MultiplayerProtocol.visibilityVisible
+            }
+        }
     }
 
     private func refreshBlockedCells() {

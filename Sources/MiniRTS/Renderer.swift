@@ -457,6 +457,12 @@ final class Renderer: NSObject, MTKViewDelegate {
     var enemyAttackTimer: Float = 0
     var matchLogger: MatchLogger?
     var multiplayer: MultiplayerSession?
+    var sharedSimulation: GameSimulation?
+    var multiplayerVisibility = Array(
+        repeating: MultiplayerProtocol.visibilityUnseen,
+        count: Renderer.cellCount
+    )
+    var multiplayerKnownResourceAmounts: [Int] = []
     var multiplayerSnapshotTimer: Float = 0
     var matchFinished = false
     var fogOfWarDisabled = false

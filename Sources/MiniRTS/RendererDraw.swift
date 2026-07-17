@@ -1,5 +1,6 @@
 import AppKit
 import MetalKit
+import MiniRTSCore
 import simd
 
 extension Renderer {
@@ -1028,6 +1029,10 @@ extension Renderer {
         cameraChangedThisFrame = cameraCenter != previousCameraCenter || cameraYaw != previousCameraYaw || cameraHeight != previousCameraHeight
         if multiplayer != nil && frameIndex.isMultiple(of: 30) { resourceBar?.needsDisplay = true }
         processMultiplayerCommands()
+        if let sharedSimulation {
+            updateSharedSimulation(sharedSimulation, dt: dt)
+            return
+        }
         var sectionStart = profiler.start()
         rebuildUnitGrid()
         profiler.stop("grid", sectionStart)
@@ -1131,6 +1136,36 @@ extension Renderer {
             }
         } else if onMatchFinished != nil && liveUnitCount(enemy: true) == 0 {
             finishMatch(reason: "enemy_annihilated")
+        }
+    }
+    func updateSharedSimulation(_ simulation: GameSimulation, dt: Float) {
+        simulation.step(dt: dt)
+        applyMultiplayerSnapshot(simulation.makeSnapshot())
+
+        var sectionStart = profiler.start()
+        rebuildUnitGrid()
+        profiler.stop("grid", sectionStart)
+        sectionStart = profiler.start()
+        updatePathBuffer()
+        profiler.stop("pathPreview", sectionStart)
+
+        fogBufferDirty = true
+        unitSummary?.needsDisplay = true
+        resourceBar?.needsDisplay = true
+        minimap?.needsDisplay = true
+        broadcastMultiplayerSnapshot(dt: dt)
+
+        let playerUnits = liveUnitCount(enemy: false)
+        let enemyUnits = liveUnitCount(enemy: true)
+        matchLogger?.tick(
+            dt: dt,
+            playerUnits: playerUnits,
+            enemyUnits: enemyUnits,
+            resources: resourceTotal(),
+            exploredPercent: exploredPercent()
+        )
+        if case let .finished(reason) = simulation.match {
+            finishMatch(reason: reason)
         }
     }
     func cameraBasis() -> (eye: SIMD3<Float>, right: SIMD3<Float>, up: SIMD3<Float>, forward: SIMD3<Float>) {
