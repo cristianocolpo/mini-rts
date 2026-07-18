@@ -57,6 +57,17 @@ jobs:
         shell: pwsh
         run: |
           $ErrorActionPreference = "Stop"
+          $requiredAssets = @(
+            "Sources\MiniRTS\Assets\Generated\Models\Buildings\mercato.obj",
+            "Sources\MiniRTS\Assets\Generated\Models\Buildings\mercato.mtl",
+            "Sources\MiniRTS\Assets\Generated\GUI\diadochi-diplomacy-envoys-windows.bmp",
+            "Sources\MiniRTS\Assets\Generated\GUI\diadochi-resource-icons-windows.bmp"
+          )
+          foreach ($asset in $requiredAssets) {
+            if (-not (Test-Path $asset -PathType Leaf)) {
+              throw "Required Windows parity asset is missing: $asset"
+            }
+          }
           $bundle = Join-Path $PWD "artifacts\MiniRTSWindows"
           $assets = Join-Path $bundle "Assets"
           $thirdParty = Join-Path $bundle "ThirdPartyLicenses"

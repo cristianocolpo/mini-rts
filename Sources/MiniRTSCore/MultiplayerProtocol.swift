@@ -13,7 +13,7 @@ public enum MultiplayerProtocol {
     public static let maxSnapshotResources = 256
     public static let maxSnapshotFactions = 4
     public static let maxUnitKinds = 4
-    public static let maxBuildingKinds = 11
+    public static let maxBuildingKinds = 12
     public static let maxResourceKinds = 4
     public static let maxResourceStyles = 7
     public static let maxBuildingLevel = 5
@@ -463,6 +463,7 @@ public struct MultiplayerSnapshot: Codable, Equatable, Sendable {
     public var factionResourceStock: [[Int]]
     public var factionPopulationCaps: [Int]
     public var factionTeams: [Int]
+    public var factionRelations: [[Int]]
     public var unitUpgradeLevels: [Int]
     public var populationCap: Int
     public var resources: [MultiplayerResourceState]
@@ -470,6 +471,9 @@ public struct MultiplayerSnapshot: Codable, Equatable, Sendable {
     public var visibilityWidth: Int
     public var visibilityHeight: Int
     public var visibility: [UInt8]
+    public var researchedTechnologies: [Int]
+    public var activeTechnology: Int
+    public var technologyResearchRemaining: Float
 
     public init(
         frame: Int,
@@ -480,13 +484,17 @@ public struct MultiplayerSnapshot: Codable, Equatable, Sendable {
         factionResourceStock: [[Int]],
         factionPopulationCaps: [Int],
         factionTeams: [Int],
+        factionRelations: [[Int]] = [],
         unitUpgradeLevels: [Int],
         populationCap: Int,
         resources: [MultiplayerResourceState] = [],
         visibilityViewerFaction: Int = -1,
         visibilityWidth: Int = 0,
         visibilityHeight: Int = 0,
-        visibility: [UInt8] = []
+        visibility: [UInt8] = [],
+        researchedTechnologies: [Int] = [],
+        activeTechnology: Int = -1,
+        technologyResearchRemaining: Float = 0
     ) {
         self.frame = frame
         self.units = units
@@ -496,6 +504,7 @@ public struct MultiplayerSnapshot: Codable, Equatable, Sendable {
         self.factionResourceStock = factionResourceStock
         self.factionPopulationCaps = factionPopulationCaps
         self.factionTeams = factionTeams
+        self.factionRelations = factionRelations
         self.unitUpgradeLevels = unitUpgradeLevels
         self.populationCap = populationCap
         self.resources = resources
@@ -503,6 +512,9 @@ public struct MultiplayerSnapshot: Codable, Equatable, Sendable {
         self.visibilityWidth = visibilityWidth
         self.visibilityHeight = visibilityHeight
         self.visibility = visibility
+        self.researchedTechnologies = researchedTechnologies
+        self.activeTechnology = activeTechnology
+        self.technologyResearchRemaining = technologyResearchRemaining
     }
 
     private enum CodingKeys: String, CodingKey {
@@ -514,6 +526,7 @@ public struct MultiplayerSnapshot: Codable, Equatable, Sendable {
         case factionResourceStock
         case factionPopulationCaps
         case factionTeams
+        case factionRelations
         case unitUpgradeLevels
         case populationCap
         case resources
@@ -521,6 +534,9 @@ public struct MultiplayerSnapshot: Codable, Equatable, Sendable {
         case visibilityWidth
         case visibilityHeight
         case visibility
+        case researchedTechnologies
+        case activeTechnology
+        case technologyResearchRemaining
     }
 
     public init(from decoder: Decoder) throws {
@@ -533,6 +549,7 @@ public struct MultiplayerSnapshot: Codable, Equatable, Sendable {
         factionResourceStock = try values.decode([[Int]].self, forKey: .factionResourceStock)
         factionPopulationCaps = try values.decode([Int].self, forKey: .factionPopulationCaps)
         factionTeams = try values.decode([Int].self, forKey: .factionTeams)
+        factionRelations = try values.decodeIfPresent([[Int]].self, forKey: .factionRelations) ?? []
         unitUpgradeLevels = try values.decode([Int].self, forKey: .unitUpgradeLevels)
         populationCap = try values.decode(Int.self, forKey: .populationCap)
         resources = try values.decodeIfPresent([MultiplayerResourceState].self, forKey: .resources) ?? []
@@ -542,6 +559,9 @@ public struct MultiplayerSnapshot: Codable, Equatable, Sendable {
         visibilityWidth = try values.decodeIfPresent(Int.self, forKey: .visibilityWidth) ?? 0
         visibilityHeight = try values.decodeIfPresent(Int.self, forKey: .visibilityHeight) ?? 0
         visibility = try values.decodeIfPresent([UInt8].self, forKey: .visibility) ?? []
+        researchedTechnologies = try values.decodeIfPresent([Int].self, forKey: .researchedTechnologies) ?? []
+        activeTechnology = try values.decodeIfPresent(Int.self, forKey: .activeTechnology) ?? -1
+        technologyResearchRemaining = try values.decodeIfPresent(Float.self, forKey: .technologyResearchRemaining) ?? 0
     }
 
     public var validationError: MultiplayerProtocolError? {
@@ -574,8 +594,26 @@ public struct MultiplayerSnapshot: Codable, Equatable, Sendable {
         if factionTeams.count > MultiplayerProtocol.maxSnapshotFactions {
             return .tooManySnapshotValues(field: "factionTeams", count: factionTeams.count)
         }
+        if factionRelations.count > MultiplayerProtocol.maxSnapshotFactions ||
+            factionRelations.contains(where: { $0.count > MultiplayerProtocol.maxSnapshotFactions }) {
+            return .tooManySnapshotValues(
+                field: "factionRelations",
+                count: max(factionRelations.count, factionRelations.map(\.count).max() ?? 0)
+            )
+        }
+        if factionRelations.joined().contains(where: { !(0...2).contains($0) }) {
+            return .invalidSnapshotValue("factionRelations")
+        }
         if unitUpgradeLevels.count > MultiplayerProtocol.maxUnitKinds {
             return .tooManySnapshotValues(field: "unitUpgradeLevels", count: unitUpgradeLevels.count)
+        }
+        if researchedTechnologies.count > 32 ||
+            researchedTechnologies.contains(where: { $0 < 0 || $0 >= 32 }) {
+            return .invalidSnapshotValue("researchedTechnologies")
+        }
+        if activeTechnology < -1 || activeTechnology >= 32 ||
+            !technologyResearchRemaining.isFinite || technologyResearchRemaining < 0 {
+            return .invalidSnapshotValue("technologyResearch")
         }
         let validResourceAmount = 0...MultiplayerProtocol.maxResourceAmount
         if !(0...MultiplayerProtocol.maxFrame).contains(frame) ||

@@ -707,7 +707,7 @@ void MRTSWindowsAssets::load(ID3D11Device *device) {
 
     static const wchar_t *buildingNames[buildingMeshCount] = {
         L"oikos", L"stratopedon", L"pyrgos", L"campo", L"allevamento",
-        L"palizzata", L"mura", L"miniera", L"deposito", L"porto", L"scuola",
+        L"palizzata", L"mura", L"miniera", L"deposito", L"porto", L"scuola", L"mercato",
         L"palizzata-segment", L"mura-segment"
     };
     static const wchar_t *unitNames[unitMeshCount] = {
@@ -821,9 +821,9 @@ void MRTSWindowsAssets::release() {
 const MRTSAssetMesh *MRTSWindowsAssets::buildingMesh(int32_t kind, bool segment) const {
     int32_t meshIndex = kind;
     if (segment && kind == 5) {
-        meshIndex = 11;
-    } else if (segment && kind == 6) {
         meshIndex = 12;
+    } else if (segment && kind == 6) {
+        meshIndex = 13;
     }
     if (meshIndex < 0 || meshIndex >= buildingMeshCount ||
         !buildingMeshes[meshIndex].available()) {

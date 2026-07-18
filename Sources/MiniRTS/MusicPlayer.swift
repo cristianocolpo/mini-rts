@@ -78,8 +78,9 @@ final class MusicPlayer {
 
     private func scanMusicDirectory() {
         let candidateURLs: [URL?] = [
-            Bundle.module.url(forResource: "Music", withExtension: nil, subdirectory: "Assets/External"),
-            Bundle.module.resourceURL?.appendingPathComponent("Assets/External/Music"),
+            GameAssets.bundle.resourceURL,
+            GameAssets.bundle.url(forResource: "Music", withExtension: nil, subdirectory: "Assets/External"),
+            GameAssets.bundle.resourceURL?.appendingPathComponent("Assets/External/Music"),
             URL(fileURLWithPath: "Sources/MiniRTS/Assets/External/Music")
         ]
         for candidate in candidateURLs {

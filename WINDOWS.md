@@ -4,7 +4,7 @@ The Windows target is a native Swift executable with a Win32/Direct3D 11 fronten
 
 Map generation, units, buildings, resources, BFS flow fields, economy, construction, production, garrisoning, upgrades, combat, AI, fog visibility, and match results live in the shared `MiniRTSCore` module. Commands, handshake, recovery keyframes, and the final state are reliable. Frequent world snapshots use ENet's sequenced unreliable UDP channel so a delayed update never blocks newer state.
 
-The Windows presentation is also native: animated `.unitmesh` units with three automatic LODs, asset-backed buildings, textured terrain with water and relief, authoritative fog of war, a clickable minimap, music, menu, HUD, selection rectangle, construction controls, and end-of-match screen are part of the executable.
+The Windows presentation is also native: animated `.unitmesh` units with three automatic LODs, asset-backed buildings, textured terrain with water and relief, authoritative fog of war, a clickable minimap, music, menu, HUD, selection rectangle, construction controls, diplomacy and resource trade, and the end-of-match screen are part of the executable.
 
 ## Requirements
 
@@ -66,7 +66,8 @@ Choose **Host online** in the main menu, then join from Windows using the Mac's 
 - A, then right click: attack-move. P, then right click: patrol.
 - S: stop selected units.
 - H: hold position.
-- F1–F11, then right click: place Oikos, Stratopedon, Pyrgos, Campo, Allevamento, Palizzata, Mura, Miniera, Deposito, Porto, or Scuola with selected workers.
+- F1–F12, then right click: place Oikos, Stratopedon, Pyrgos, Campo, Allevamento, Palizzata, Mura, Miniera, Deposito, Porto, Scuola, or Mercato with selected workers.
+- T: open or close the native diplomacy council. Choose a relation or prepare a resource exchange; trade requires a completed Mercato and an alliance.
 - 1–4 with a building selected: produce the corresponding unit.
 - Shift + 1–4: upgrade the corresponding unit type.
 - U: upgrade the selected building.
@@ -86,7 +87,7 @@ Choose **Host online** in the main menu, then join from Windows using the Mac's 
 - Full snapshots run at 10 Hz; remote motion is displayed with a 100 ms interpolation delay and no extrapolation. A compact binary/delta format remains a later optimization for very large stress-test matches.
 - Current Windows and macOS hosts use the same deterministic `MiniRTSCore` simulation and AI. The host platform no longer changes online rules.
 - Current hosts redact hidden enemy units, buildings, orders, garrisons, production, economy, and live changes to explored resources before transmission. A legacy host that sends no visibility map remains compatible and runs without client-side fog.
-- Core play and the animated unit pipeline are ported. The macOS-only map editor, diplomacy/trade panel, and developer console/telemetry are not part of the Windows frontend. Static OBJ unit models remain packaged as a fallback for missing or invalid animated assets.
+- Gameplay rules, the Mercato, diplomacy, and resource trade use the same host-authoritative simulation on Windows and macOS. Static OBJ unit models remain packaged as a fallback for missing or invalid animated assets. The map editor and developer console/telemetry remain development utilities of the macOS frontend rather than match features.
 - The shared AI supports economy, construction, recovery of abandoned sites, production, and attacks. The older macOS single-player renderer still has additional adaptive strategies that are not used for online authority. Host migration is not supported.
 
 ## Verification
@@ -98,4 +99,4 @@ swift run ProtocolTests
 swift build --product MiniRTSWindows
 ```
 
-`ProtocolTests` checks validation and JSON round-tripping, deterministic world/simulation behavior, gathering and command rejection, plus a real ENet loopback handshake, reliable commands, a fragmented maximum-size snapshot, recovery/final snapshots, and the match-end message.
+`ProtocolTests` checks validation and JSON round-tripping, authoritative diplomacy and market-gated trade, deterministic world/simulation behavior, gathering and command rejection, plus a real ENet loopback handshake, reliable commands, a fragmented maximum-size snapshot, recovery/final snapshots, and the match-end message.

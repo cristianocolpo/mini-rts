@@ -32,6 +32,7 @@ final class WindowsGameClient {
     var matchEndReason: String?
     var menuError: String?
     var matchEndScreenWasShown = false
+    var diplomacyMessage = "Scegli un interlocutore e prepara i termini dell'accordo."
     var lastTitleUpdate: TimeInterval = 0
     var lastSimulationUpdate = Date.timeIntervalSinceReferenceDate
     var snapshotSendAccumulator: TimeInterval = 0
@@ -223,7 +224,7 @@ final class WindowsGameClient {
         case Int32(MRTS_EVENT_ACTION_MODE.rawValue):
             setActionMode(event.actionID)
         case Int32(MRTS_EVENT_HUD_ACTION.rawValue):
-            handleHUDAction(event.actionID, argument: event.argument)
+            handleHUDAction(event)
         default:
             break
         }
@@ -408,26 +409,43 @@ final class WindowsGameClient {
         pendingBuildLineStart = nil
     }
 
-    func handleHUDAction(_ actionID: Int32, argument: Int32) {
-        switch actionID {
+    func handleHUDAction(_ event: MRTSFrontendEvent) {
+        switch event.actionID {
         case Int32(MRTS_ACTION_STOP.rawValue):
             sendUnitOrder("stop")
         case Int32(MRTS_ACTION_HOLD.rawValue):
             sendUnitOrder("hold")
         case Int32(MRTS_ACTION_ATTACK_MOVE.rawValue), Int32(MRTS_ACTION_PATROL.rawValue):
-            setActionMode(actionID)
+            setActionMode(event.actionID)
         case Int32(MRTS_ACTION_BUILD.rawValue):
-            beginBuild(kind: Int(argument))
+            beginBuild(kind: Int(event.argument))
         case Int32(MRTS_ACTION_PRODUCE.rawValue):
-            sendBuildingOrder("produce", unitKind: Int(argument))
+            sendBuildingOrder("produce", unitKind: Int(event.argument))
         case Int32(MRTS_ACTION_UNIT_UPGRADE.rawValue):
-            sendBuildingOrder("unitUpgrade", unitKind: Int(argument))
+            sendBuildingOrder("unitUpgrade", unitKind: Int(event.argument))
         case Int32(MRTS_ACTION_UPGRADE.rawValue):
             sendBuildingOrder("upgrade")
         case Int32(MRTS_ACTION_CANCEL_QUEUE.rawValue):
             sendBuildingOrder("cancelQueue")
         case Int32(MRTS_ACTION_EJECT.rawValue):
             sendBuildingOrder("eject")
+        case Int32(MRTS_ACTION_DIPLOMACY_RELATION.rawValue):
+            submit(MultiplayerCommand(
+                kind: "relation",
+                target: Int(event.faction),
+                command: Int(event.relation)
+            ))
+            diplomacyMessage = "Il messaggero è partito: la nuova relazione sarà applicata dall'autorità di gioco."
+        case Int32(MRTS_ACTION_DIPLOMACY_TRADE.rawValue):
+            submit(MultiplayerCommand(
+                kind: "trade",
+                units: [
+                    Int(event.offerKind), Int(event.offerAmount),
+                    Int(event.requestKind), Int(event.requestAmount)
+                ],
+                target: Int(event.faction)
+            ))
+            diplomacyMessage = "Proposta inviata: lo scambio sarà registrato nello stato condiviso."
         default:
             break
         }
@@ -583,6 +601,7 @@ final class WindowsGameClient {
     func publishHUD() {
         guard let snapshot else {
             mrts_frontend_set_hud(frontend, nil)
+            mrts_frontend_set_diplomacy(frontend, nil)
             return
         }
         var hud = MRTSHUDState()
@@ -614,6 +633,56 @@ final class WindowsGameClient {
             hud.actionCount = Int32(actionBuffer.count)
             mrts_frontend_set_hud(frontend, &hud)
         }
+        publishDiplomacy(from: snapshot)
+    }
+
+    func publishDiplomacy(from snapshot: MultiplayerSnapshot) {
+        var diplomacy = MRTSDiplomacyState()
+        diplomacy.marketAvailable = snapshot.buildings.contains {
+            $0.faction == GameRules.playerFaction && $0.kind == GameRules.marketKind &&
+                $0.health > 0 && $0.constructionProgress >= 1
+        } ? 1 : 0
+        diplomacy.receiveRatePercent = snapshot.researchedTechnologies.contains(
+            GameRules.technologyGlassblowing
+        ) ? 100 : 80
+        let relations = (0..<4).map { relationValue(with: $0, in: snapshot) }
+        withUnsafeMutableBytes(of: &diplomacy.relations) { storage in
+            let values = storage.bindMemory(to: Int32.self)
+            for index in values.indices { values[index] = Int32(relations[index]) }
+        }
+        var stocks = Array(repeating: Int32(0), count: 16)
+        for faction in 0..<4 {
+            let source = snapshot.factionResourceStock.indices.contains(faction)
+                ? snapshot.factionResourceStock[faction] : []
+            for kind in 0..<4 where source.indices.contains(kind) {
+                stocks[faction * 4 + kind] = Int32(clamping: source[kind])
+            }
+        }
+        for kind in 0..<4 where snapshot.resourceStock.indices.contains(kind) {
+            stocks[kind] = Int32(clamping: snapshot.resourceStock[kind])
+        }
+        withUnsafeMutableBytes(of: &diplomacy.partnerResources) { storage in
+            let values = storage.bindMemory(to: Int32.self)
+            for index in values.indices { values[index] = stocks[index] }
+        }
+        diplomacyMessage.withCString { message in
+            diplomacy.messageUTF8 = message
+            mrts_frontend_set_diplomacy(frontend, &diplomacy)
+        }
+    }
+
+    func relationValue(with faction: Int, in snapshot: MultiplayerSnapshot) -> Int {
+        if snapshot.factionRelations.indices.contains(GameRules.playerFaction),
+           snapshot.factionRelations[GameRules.playerFaction].indices.contains(faction) {
+            return snapshot.factionRelations[GameRules.playerFaction][faction]
+        }
+        if faction == GameRules.playerFaction { return GameDiplomaticStatus.allied.rawValue }
+        let playerTeam = snapshot.factionTeams.indices.contains(GameRules.playerFaction)
+            ? snapshot.factionTeams[GameRules.playerFaction] : GameRules.playerFaction
+        let otherTeam = snapshot.factionTeams.indices.contains(faction)
+            ? snapshot.factionTeams[faction] : faction
+        return playerTeam == otherTeam
+            ? GameDiplomaticStatus.allied.rawValue : GameDiplomaticStatus.hostile.rawValue
     }
 
     func resourceValue(_ index: Int, in snapshot: MultiplayerSnapshot) -> Int32 {
@@ -669,7 +738,7 @@ final class WindowsGameClient {
                 ? "Pattuglia: scegli la destinazione"
                 : "Attacco-movimento: scegli la destinazione"
         }
-        return "RMB: ordine contestuale · Shift+RMB: attacco-movimento"
+        return "RMB: ordine contestuale · Shift+RMB: attacco-movimento · T: diplomazia"
     }
 
     func matchMessage(for reason: String) -> String {
@@ -703,7 +772,7 @@ final class WindowsGameClient {
                 label: "\(GameRules.buildingNames[kind]) [F\(kind + 1)]"
             ))
         }
-        return Array(actions.prefix(15))
+        return Array(actions.prefix(16))
     }
 
     func buildingActions(
@@ -764,7 +833,7 @@ final class WindowsGameClient {
             enabled: !building.garrison.isEmpty,
             label: "Espelli guarnigione [E]"
         ))
-        return Array(actions.prefix(15))
+        return Array(actions.prefix(16))
     }
 
     func hudAction(

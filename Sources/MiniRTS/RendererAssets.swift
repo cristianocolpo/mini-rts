@@ -1,6 +1,16 @@
 import AppKit
 import simd
 
+enum GameAssets {
+    static let bundle: Bundle = {
+        if let resources = Bundle.main.resourceURL,
+           let bundled = Bundle(url: resources.appendingPathComponent("MiniRTS_MiniRTS.bundle")) {
+            return bundled
+        }
+        return Bundle.module
+    }()
+}
+
 extension Renderer {
     static func makePlane() -> [Vertex] {
         let h = terrainHalf

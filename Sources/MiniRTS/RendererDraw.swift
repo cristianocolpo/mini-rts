@@ -535,10 +535,14 @@ extension Renderer {
                 fogSourceCells.append(cell)
             }
         }
+        let extendedSight = technologyIsResearched(Renderer.technologyCelestialCoordinates)
         for cell in fogSourceCells {
-            revealFog(from: cell, radius: Renderer.fogSightRadius,
-                      offsets: Renderer.fogSightOffsets,
-                      linearOffsets: Renderer.fogSightLinearOffsets)
+            revealFog(
+                from: cell,
+                radius: extendedSight ? Renderer.fogTechnologySightRadius : Renderer.fogSightRadius,
+                offsets: extendedSight ? Renderer.fogTechnologySightOffsets : Renderer.fogSightOffsets,
+                linearOffsets: extendedSight ? Renderer.fogTechnologySightLinearOffsets : Renderer.fogSightLinearOffsets
+            )
         }
         for cell in fogBuildingSourceCells {
             revealFog(from: cell, radius: Renderer.fogBuildingSightRadius,
@@ -833,7 +837,9 @@ extension Renderer {
             guard attack > 0, buildings[i].cooldown <= 0,
                   let target = nearestHostileUnit(from: buildings[i].position, faction: buildings[i].faction, range: Renderer.buildingAttackRange) else { continue }
             buildings[i].cooldown = Renderer.buildingAttackCooldown
-            units[target].health -= Float(attack) * Renderer.buildingDamagePerPoint
+            let technologyMultiplier: Float = technologyIsResearched(Renderer.technologyCalibratedArtillery) &&
+                buildings[i].faction == Renderer.playerFaction ? 1.25 : 1
+            units[target].health -= Float(attack) * Renderer.buildingDamagePerPoint * technologyMultiplier
             let color = buildings[i].enemy ? SIMD4<Float>(1, 0.25, 0.15, 1) : SIMD4<Float>(1.0, 0.88, 0.25, 1)
             shots.append(Vertex(buildings[i].position.x, Renderer.buildingHeight, buildings[i].position.z, color))
             shots.append(Vertex(units[target].position.x, 0.75, units[target].position.z, color))
@@ -881,7 +887,12 @@ extension Renderer {
             units[i].attackTarget = target
             guard units[i].cooldown <= 0 else { continue }
             units[i].cooldown = Renderer.attackCooldown
-            units[target].health -= units[i].enemy ? Renderer.enemyDamage : friendlyDamage(kind: units[i].kind)
+            var damage = units[i].enemy ? Renderer.enemyDamage : friendlyDamage(kind: units[i].kind)
+            if units[target].faction == Renderer.playerFaction {
+                if technologyIsResearched(Renderer.technologyCourtPharmacology) { damage *= 0.95 }
+                if technologyIsResearched(Renderer.technologyMithridaticAntidotes) { damage *= 0.90 }
+            }
+            units[target].health -= damage
             let color = units[i].enemy ? SIMD4<Float>(1, 0.25, 0.15, 1) : SIMD4<Float>(1, 0.95, 0.35, 1)
             shots.append(Vertex(units[i].position.x, 0.75, units[i].position.z, color))
             shots.append(Vertex(units[target].position.x, 0.75, units[target].position.z, color))
@@ -1026,6 +1037,7 @@ extension Renderer {
         let edgePanSpeed: Float = 30.0 * dt
         cameraCenter += right * edgePanDirection.x * edgePanSpeed
         cameraCenter += forward * edgePanDirection.y * edgePanSpeed
+        clampCameraToTerrain()
         cameraChangedThisFrame = cameraCenter != previousCameraCenter || cameraYaw != previousCameraYaw || cameraHeight != previousCameraHeight
         if multiplayer != nil && frameIndex.isMultiple(of: 30) { resourceBar?.needsDisplay = true }
         processMultiplayerCommands()
@@ -1060,6 +1072,7 @@ extension Renderer {
         sectionStart = profiler.start()
         let productionChanged = updateProduction(dt: dt)
         let buildingIncomeChanged = updateBuildingIncome(dt: dt)
+        let technologyChanged = updateTechnologyResearch(dt: dt)
         profiler.stop("production", sectionStart)
         sectionStart = profiler.start()
         let enemyChanged = updateEnemyAI(dt: dt)
@@ -1071,7 +1084,7 @@ extension Renderer {
         let idlePursuitChanged = acquireIdleTargets()
         profiler.stop("targetAcquire", sectionStart)
         if combat.died { fogBufferDirty = true }
-        if combat.died || workerChanged || constructionChanged || productionChanged || buildingIncomeChanged || idlePursuitChanged {
+        if combat.died || workerChanged || constructionChanged || productionChanged || buildingIncomeChanged || technologyChanged || idlePursuitChanged {
             sectionStart = profiler.start()
             rebuildFlows()
             profiler.stop("flow", sectionStart)
@@ -1116,7 +1129,7 @@ extension Renderer {
             rebuildFlows()
             profiler.stop("flow", sectionStart)
         }
-        if combat.died || workerChanged || constructionChanged || productionChanged || enemyChanged {
+        if combat.died || workerChanged || constructionChanged || productionChanged || technologyChanged || enemyChanged {
             unitSummary?.needsDisplay = true
             resourceBar?.needsDisplay = true
             minimap?.needsDisplay = true
@@ -1180,6 +1193,10 @@ extension Renderer {
         let right = simd_normalize(simd_cross(forward, SIMD3<Float>(0, 1, 0)))
         let up = simd_cross(right, forward)
         return (eye, right, up, forward)
+    }
+    func clampCameraToTerrain() {
+        cameraCenter.x = min(Renderer.terrainHalf, max(-Renderer.terrainHalf, cameraCenter.x))
+        cameraCenter.z = min(Renderer.terrainHalf, max(-Renderer.terrainHalf, cameraCenter.z))
     }
     func viewProjection(aspect: Float) -> simd_float4x4 {
         let basis = cameraBasis()
@@ -1384,6 +1401,7 @@ extension Renderer {
             encoder.setVertexBuffer(mapObstacleInstanceBuffers[terrainBufferIndex], offset: 0, index: 2)
             encoder.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: mapObstacleVertexCount, instanceCount: mapObstacleInstanceCount)
         }
+        encoder.setVertexBuffer(zeroInstanceBuffer, offset: 0, index: 2)
         if let pathBuffer = pathBuffers[renderBufferIndex] {
             encoder.setVertexBuffer(pathBuffer, offset: 0, index: 0)
             encoder.drawPrimitives(type: .line, vertexStart: 0, vertexCount: pathVertexCount)

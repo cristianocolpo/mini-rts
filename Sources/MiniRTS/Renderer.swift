@@ -101,14 +101,28 @@ final class Renderer: NSObject, MTKViewDelegate {
     static let depotKind = 8
     static let portKind = 9
     static let schoolKind = 10
-    static let buildingNames = ["Oikos", "Stratopedon", "Pyrgos", "Campo", "Allevamento", "Palizzata", "Mura", "Miniera", "Deposito", "Porto", "Scuola"]
+    static let marketKind = 11
+    static let technologyChordTables = GameRules.technologyChordTables
+    static let technologyWatermill = GameRules.technologyWatermill
+    static let technologyGlassblowing = GameRules.technologyGlassblowing
+    static let technologyCourtPharmacology = GameRules.technologyCourtPharmacology
+    static let technologyCelestialCoordinates = GameRules.technologyCelestialCoordinates
+    static let technologyPrecisionGears = GameRules.technologyPrecisionGears
+    static let technologyAmphoraStamps = GameRules.technologyAmphoraStamps
+    static let technologyCrateuasHerbal = GameRules.technologyCrateuasHerbal
+    static let technologyAntikythera = GameRules.technologyAntikythera
+    static let technologyCalibratedArtillery = GameRules.technologyCalibratedArtillery
+    static let technologyPortWarehouses = GameRules.technologyPortWarehouses
+    static let technologyMithridaticAntidotes = GameRules.technologyMithridaticAntidotes
+    static let technologies = GameRules.technologies
+    static let buildingNames = ["Oikos", "Stratopedon", "Pyrgos", "Campo", "Allevamento", "Palizzata", "Mura", "Miniera", "Deposito", "Porto", "Scuola", "Mercato"]
     static let buildingMeshCount = buildingNames.count + 2
-    static let buildingProduces = [[0], [1, 2], [3], [], [], [], [], [], [], [], []]
+    static let buildingProduces = [[0], [1, 2], [3], [], [], [], [], [], [], [], [], []]
     static let productionQueueLimit = 5
-    static let buildingCapacity = [8, 6, 4, 0, 0, 0, 0, 0, 4, 4, 0]
-    static let buildingHitPoints: [Float] = [1200, 900, 700, 320, 380, 520, 1100, 560, 720, 850, 780]
-    static let buildingDefense = [4, 3, 5, 1, 1, 3, 7, 2, 3, 4, 3]
-    static let buildingBaseAttack = [0, 0, 2, 0, 0, 0, 0, 0, 0, 1, 0]
+    static let buildingCapacity = [8, 6, 4, 0, 0, 0, 0, 0, 4, 4, 0, 2]
+    static let buildingHitPoints: [Float] = [1200, 900, 700, 320, 380, 520, 1100, 560, 720, 850, 780, 760]
+    static let buildingDefense = [4, 3, 5, 1, 1, 3, 7, 2, 3, 4, 3, 3]
+    static let buildingBaseAttack = [0, 0, 2, 0, 0, 0, 0, 0, 0, 1, 0, 0]
     static let buildingCost = [
         [80, 160, 80, 40],
         [0, 120, 40, 0],
@@ -120,7 +134,8 @@ final class Renderer: NSObject, MTKViewDelegate {
         [0, 90, 45, 0],
         [0, 100, 35, 0],
         [0, 130, 90, 45],
-        [0, 140, 80, 100]
+        [0, 140, 80, 100],
+        [40, 150, 70, 60]
     ]
     static let startingPopulationCap = 200
     static let populationUpgradeAmount = 50
@@ -136,7 +151,8 @@ final class Renderer: NSObject, MTKViewDelegate {
         [0, 100, 80, 20],
         [0, 120, 70, 20],
         [0, 140, 100, 60],
-        [0, 160, 100, 120]
+        [0, 160, 100, 120],
+        [60, 170, 90, 90]
     ]
     static let buildingAttackRange: Float = 9
     static let buildingAttackCooldown: Float = 0.75
@@ -145,10 +161,10 @@ final class Renderer: NSObject, MTKViewDelegate {
     static let buildingHalf: Float = 2.2
     static let buildingHeight: Float = 3.2
     static let defenseSegmentSpacing: Float = 4
-    static let constructionStages = [3, 3, 3, 2, 2, 2, 3, 3, 3, 3, 3]
-    static let constructionWorkSeconds: [Float] = [24, 20, 22, 8, 10, 5, 9, 13, 14, 24, 18]
-    static let palisadeSegmentMesh = 11
-    static let wallSegmentMesh = 12
+    static let constructionStages = [3, 3, 3, 2, 2, 2, 3, 3, 3, 3, 3, 3]
+    static let constructionWorkSeconds: [Float] = [24, 20, 22, 8, 10, 5, 9, 13, 14, 24, 18, 20]
+    static let palisadeSegmentMesh = 12
+    static let wallSegmentMesh = 13
     static let resourceFootprint = 3
     static let resourceHalf: Float = 1.55
     static let resourceAmount = 420
@@ -214,9 +230,10 @@ final class Renderer: NSObject, MTKViewDelegate {
     static let commandBuildBase = 4
     static let commandBuildBarracks = 5
     static let commandBuildTower = 6
-    static let commandCount = 15
-    static let commandNames = ["Stop", "Tieni", "Attacca", "Pattuglia", "Oikos", "Stratopedon", "Pyrgos", "Campo", "Allevamento", "Palizzata", "Mura", "Miniera", "Deposito", "Porto", "Scuola"]
+    static let commandCount = 16
+    static let commandNames = ["Stop", "Tieni", "Attacca", "Pattuglia", "Oikos", "Stratopedon", "Pyrgos", "Campo", "Allevamento", "Palizzata", "Mura", "Miniera", "Deposito", "Porto", "Scuola", "Mercato"]
     static let sightRadius = 11
+    static let technologySightRadius = sightRadius + 3
     static let buildingSightRadius = 18
     static let sightOffsets: [(dx: Int, dz: Int)] = {
         var offsets: [(dx: Int, dz: Int)] = []
@@ -253,6 +270,20 @@ final class Renderer: NSObject, MTKViewDelegate {
         return offsets
     }()
     static let fogSightLinearOffsets = fogSightOffsets.map { $0.dz * fogTextureSize + $0.dx }
+    static let fogTechnologySightRadius = (technologySightRadius + fogTextureScale - 1) / fogTextureScale
+    static let fogTechnologySightOffsets: [(dx: Int, dz: Int)] = {
+        var offsets: [(dx: Int, dz: Int)] = []
+        let r2 = fogTechnologySightRadius * fogTechnologySightRadius
+        for dz in -fogTechnologySightRadius...fogTechnologySightRadius {
+            for dx in -fogTechnologySightRadius...fogTechnologySightRadius where dx * dx + dz * dz <= r2 {
+                offsets.append((dx, dz))
+            }
+        }
+        return offsets
+    }()
+    static let fogTechnologySightLinearOffsets = fogTechnologySightOffsets.map {
+        $0.dz * fogTextureSize + $0.dx
+    }
     static let fogBuildingSightRadius = (buildingSightRadius + fogTextureScale - 1) / fogTextureScale
     static let fogBuildingSightOffsets: [(dx: Int, dz: Int)] = {
         var offsets: [(dx: Int, dz: Int)] = []
@@ -424,6 +455,9 @@ final class Renderer: NSObject, MTKViewDelegate {
     var factionPopulationCaps = [Renderer.startingPopulationCap, Renderer.enemyStartingPopulationCap]
     var factionBuildTimers: [Float] = [0, 2.5]
     var unitUpgradeLevels = Array(repeating: 1, count: Renderer.unitTypeCount)
+    var researchedTechnologies = Set<Int>()
+    var activeTechnology = -1
+    var technologyResearchRemaining: Float = 0
     var populationCap = Renderer.startingPopulationCap
     var units: [Unit]
     var flows: [Int: [Int]] = [:]
@@ -498,7 +532,7 @@ final class Renderer: NSObject, MTKViewDelegate {
         self.device = device
         self.commandQueue = queue
         self.flowCommandQueue = device.makeCommandQueue()
-        let shaderURL = Bundle.module.url(forResource: "Shaders", withExtension: "metal")!
+        let shaderURL = GameAssets.bundle.url(forResource: "Shaders", withExtension: "metal")!
         let shaderSource = try! String(contentsOf: shaderURL)
         let library = try! device.makeLibrary(source: shaderSource, options: nil)
         let pipelineDescriptor = MTLRenderPipelineDescriptor()
@@ -644,7 +678,7 @@ final class Renderer: NSObject, MTKViewDelegate {
             }
         }
         let buildingMeshes = Renderer.loadBuildingMeshes()
-        precondition(buildingMeshes.count == Renderer.buildingMeshCount, "Buildings need eleven primary meshes plus two defensive segments")
+        precondition(buildingMeshes.count == Renderer.buildingMeshCount, "Buildings need primary meshes plus two defensive segments")
         let resourceMeshes = Renderer.makeResourceMeshes()
         precondition(resourceMeshes.count == Renderer.resourceStyleCount, "Every resource style needs one runtime mesh")
         let obstacleCube = Renderer.makeObstacleCube()
@@ -928,7 +962,7 @@ final class Renderer: NSObject, MTKViewDelegate {
     }
 
     static func assetURL(name: String, extension ext: String, subdirectory: String) -> URL? {
-        Bundle.module.url(forResource: name, withExtension: ext, subdirectory: subdirectory) ??
-            Bundle.module.url(forResource: name, withExtension: ext)
+        GameAssets.bundle.url(forResource: name, withExtension: ext, subdirectory: subdirectory) ??
+            GameAssets.bundle.url(forResource: name, withExtension: ext)
     }
 }

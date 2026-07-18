@@ -5,15 +5,15 @@ struct GUIAtlas {
     static let atlasWidth: CGFloat = 1536
     static let atlasHeight: CGFloat = 1024
     static let image: NSImage? = {
-        guard let url = Bundle.module.url(forResource: "diadochi-gui-atlas", withExtension: "png") ??
-                Bundle.module.url(forResource: "diadochi-gui-atlas", withExtension: "png", subdirectory: "Assets/Generated/GUI") else {
+        guard let url = GameAssets.bundle.url(forResource: "diadochi-gui-atlas", withExtension: "png") ??
+                GameAssets.bundle.url(forResource: "diadochi-gui-atlas", withExtension: "png", subdirectory: "Assets/Generated/GUI") else {
             return nil
         }
         return NSImage(contentsOf: url)
     }()
     static let resourceIconImage: NSImage? = {
-        guard let url = Bundle.module.url(forResource: "diadochi-resource-icons", withExtension: "png") ??
-                Bundle.module.url(forResource: "diadochi-resource-icons", withExtension: "png", subdirectory: "Assets/Generated/GUI") else {
+        guard let url = GameAssets.bundle.url(forResource: "diadochi-resource-icons", withExtension: "png") ??
+                GameAssets.bundle.url(forResource: "diadochi-resource-icons", withExtension: "png", subdirectory: "Assets/Generated/GUI") else {
             return nil
         }
         return NSImage(contentsOf: url)
@@ -21,11 +21,17 @@ struct GUIAtlas {
     static let unitIconImage = bundledImage(named: "diadochi-unit-icons")
     static let buildingIconImage = bundledImage(named: "diadochi-building-icons-v2")
     static let schoolIconImage = bundledImage(named: "diadochi-school-icon")
+    static let marketIconImage = bundledImage(named: "diadochi-market-icon")
+    static let diplomacyEnvoyImage = bundledImage(named: "diadochi-diplomacy-envoys")
     static let commandIconImage = bundledImage(named: "diadochi-command-icons")
+    static let technologyCardImages = [
+        bundledImage(named: "diadochi-technology-cards-foundations"),
+        bundledImage(named: "diadochi-technology-cards-advances")
+    ]
 
     static func bundledImage(named name: String) -> NSImage? {
-        guard let url = Bundle.module.url(forResource: name, withExtension: "png") ??
-                Bundle.module.url(forResource: name, withExtension: "png", subdirectory: "Assets/Generated/GUI") else {
+        guard let url = GameAssets.bundle.url(forResource: name, withExtension: "png") ??
+                GameAssets.bundle.url(forResource: name, withExtension: "png", subdirectory: "Assets/Generated/GUI") else {
             return nil
         }
         return NSImage(contentsOf: url)
@@ -253,6 +259,11 @@ struct GUIAtlas {
     }
 
     static func drawBuildingIcon(_ kind: Int, in rect: NSRect, alpha: CGFloat = 1) {
+        if kind == Renderer.marketKind, let image = marketIconImage {
+            image.draw(in: rect, from: NSRect(origin: .zero, size: image.size), operation: .sourceOver,
+                       fraction: alpha, respectFlipped: true, hints: [.interpolation: NSImageInterpolation.high])
+            return
+        }
         if kind == Renderer.schoolKind, let image = schoolIconImage {
             let source = NSRect(origin: .zero, size: image.size)
             image.draw(in: rect, from: source, operation: .sourceOver, fraction: alpha,
@@ -270,8 +281,38 @@ struct GUIAtlas {
                    respectFlipped: true, hints: [.interpolation: NSImageInterpolation.high])
     }
 
+    static func drawDiplomacyEnvoy(_ faction: Int, in rect: NSRect, alpha: CGFloat = 1) {
+        guard let image = diplomacyEnvoyImage else { return }
+        let cellWidth = image.size.width / 4
+        let column = max(0, min(3, faction))
+        let source = NSRect(x: CGFloat(column) * cellWidth, y: 0, width: cellWidth, height: image.size.height)
+        image.draw(in: rect, from: source, operation: .sourceOver, fraction: alpha,
+                   respectFlipped: true, hints: [.interpolation: NSImageInterpolation.high])
+    }
+
     static func drawCommandIcon(_ command: Int, in rect: NSRect, alpha: CGFloat = 1) {
         drawAtlasIcon(commandIconImage, kind: command, count: 4, in: rect, alpha: alpha)
+    }
+
+    static func drawTechnologyCard(_ technology: Int, in rect: NSRect, alpha: CGFloat = 1) {
+        let clamped = max(0, min(Renderer.technologies.count - 1, technology))
+        let atlas = clamped / 6
+        guard technologyCardImages.indices.contains(atlas), let image = technologyCardImages[atlas] else { return }
+        let localTechnology = clamped % 6
+        let cellWidth = image.size.width / 3
+        let cellHeight = image.size.height / 2
+        let column = localTechnology % 3
+        let sourceRow = localTechnology < 3 ? 1 : 0
+        let source = NSRect(
+            x: CGFloat(column) * cellWidth,
+            y: CGFloat(sourceRow) * cellHeight,
+            width: cellWidth,
+            height: cellHeight
+        )
+        image.draw(
+            in: rect, from: source, operation: .sourceOver, fraction: alpha,
+            respectFlipped: true, hints: [.interpolation: NSImageInterpolation.high]
+        )
     }
 
     static func drawAtlasIcon(_ image: NSImage?, kind: Int, count: Int, in rect: NSRect, alpha: CGFloat) {

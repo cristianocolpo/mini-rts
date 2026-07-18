@@ -217,6 +217,31 @@ public enum GameDiplomaticStatus: Int, CaseIterable, Sendable {
     public var canTrade: Bool { self == .allied }
 }
 
+public struct GameTechnologyDefinition: Sendable {
+    public let name: String
+    public let summary: String
+    public let historicalNote: String
+    public let cost: [Int]
+    public let researchSeconds: Float
+    public let prerequisites: [Int]
+
+    public init(
+        name: String,
+        summary: String,
+        historicalNote: String,
+        cost: [Int],
+        researchSeconds: Float,
+        prerequisites: [Int] = []
+    ) {
+        self.name = name
+        self.summary = summary
+        self.historicalNote = historicalNote
+        self.cost = cost
+        self.researchSeconds = researchSeconds
+        self.prerequisites = prerequisites
+    }
+}
+
 public enum GameAIDifficulty: Int, CaseIterable, Sendable {
     case facile = 0
     case medio = 1
@@ -294,20 +319,116 @@ public enum GameRules {
     public static let depotKind = 8
     public static let portKind = 9
     public static let schoolKind = 10
+    public static let marketKind = 11
+    public static let technologyChordTables = 0
+    public static let technologyWatermill = 1
+    public static let technologyGlassblowing = 2
+    public static let technologyCourtPharmacology = 3
+    public static let technologyCelestialCoordinates = 4
+    public static let technologyPrecisionGears = 5
+    public static let technologyAmphoraStamps = 6
+    public static let technologyCrateuasHerbal = 7
+    public static let technologyAntikythera = 8
+    public static let technologyCalibratedArtillery = 9
+    public static let technologyPortWarehouses = 10
+    public static let technologyMithridaticAntidotes = 11
+    public static let technologies = [
+        GameTechnologyDefinition(
+            name: "Tavole delle corde",
+            summary: "Ossibeles: danno aumentato del 15%.",
+            historicalNote: "Ipparco, II sec. a.C.: trigonometria per astronomia e misurazione.",
+            cost: [60, 80, 0, 70], researchSeconds: 15
+        ),
+        GameTechnologyDefinition(
+            name: "Mulino idraulico",
+            summary: "Campi e allevamenti producono il 20% in più.",
+            historicalNote: "Attestato a Cabira nel regno di Mitridate VI prima del 71 a.C.",
+            cost: [80, 110, 60, 40], researchSeconds: 16
+        ),
+        GameTechnologyDefinition(
+            name: "Soffiatura del vetro",
+            summary: "Gli scambi ricevono 50 risorse invece di 40.",
+            historicalNote: "Innovazione levantina del I sec. a.C., poi diffusa nel Mediterraneo.",
+            cost: [0, 90, 40, 100], researchSeconds: 16
+        ),
+        GameTechnologyDefinition(
+            name: "Farmacologia di corte",
+            summary: "Le unità subiscono il 5% di danni in meno.",
+            historicalNote: "Pergamo, Seleucidi e Ponto sostennero studi su farmaci e veleni.",
+            cost: [90, 40, 0, 110], researchSeconds: 17
+        ),
+        GameTechnologyDefinition(
+            name: "Coordinate celesti",
+            summary: "Visuale delle unità aumentata di 3 celle.",
+            historicalNote: "Ipparco applicò coordinate e osservazioni quantitative al cielo.",
+            cost: [70, 80, 50, 110], researchSeconds: 20,
+            prerequisites: [technologyChordTables]
+        ),
+        GameTechnologyDefinition(
+            name: "Ingranaggi di precisione",
+            summary: "Produzione delle unità più rapida del 15%.",
+            historicalNote: "La meccanica ellenistica raggiunse tolleranze adatte a complessi rotismi.",
+            cost: [50, 140, 90, 120], researchSeconds: 22,
+            prerequisites: [technologyChordTables, technologyWatermill]
+        ),
+        GameTechnologyDefinition(
+            name: "Bolli d'anfora rodii",
+            summary: "Capacità di trasporto dei lavoratori aumentata di 6.",
+            historicalNote: "I bolli identificavano officina e magistrato nel commercio ellenistico.",
+            cost: [100, 90, 30, 100], researchSeconds: 20,
+            prerequisites: [technologyGlassblowing]
+        ),
+        GameTechnologyDefinition(
+            name: "Erbario di Crateua",
+            summary: "Raccolta dei lavoratori più rapida del 15%.",
+            historicalNote: "Crateua, medico di Mitridate VI, descrisse e illustrò piante medicinali.",
+            cost: [120, 70, 0, 120], researchSeconds: 21,
+            prerequisites: [technologyCourtPharmacology]
+        ),
+        GameTechnologyDefinition(
+            name: "Meccanismo astronomico",
+            summary: "Ricerca più rapida del 25% e rendite degli edifici +10%.",
+            historicalNote: "Ispirato al calcolatore astronomico di Anticitera, fine II sec. a.C.",
+            cost: [80, 180, 120, 180], researchSeconds: 28,
+            prerequisites: [technologyCelestialCoordinates, technologyPrecisionGears]
+        ),
+        GameTechnologyDefinition(
+            name: "Artiglieria calibrata",
+            summary: "Ossibeles ed edifici infliggono il 25% di danni in più.",
+            historicalNote: "Proporzioni e calibro delle artiglierie a torsione erano calcolati.",
+            cost: [60, 170, 150, 150], researchSeconds: 27,
+            prerequisites: [technologyChordTables, technologyPrecisionGears]
+        ),
+        GameTechnologyDefinition(
+            name: "Magazzini portuali",
+            summary: "Porti +50%; bonus dei depositi alla consegna sale al 40%.",
+            historicalNote: "Banchine, granai e registri sostenevano i traffici dei grandi regni.",
+            cost: [120, 160, 120, 140], researchSeconds: 25,
+            prerequisites: [technologyWatermill, technologyAmphoraStamps]
+        ),
+        GameTechnologyDefinition(
+            name: "Antidoti mitridatici",
+            summary: "Le unità subiscono un ulteriore 10% di danni in meno.",
+            historicalNote: "Mitridate VI è legato alla sperimentazione di antidoti composti.",
+            cost: [150, 80, 40, 180], researchSeconds: 26,
+            prerequisites: [technologyCourtPharmacology, technologyCrateuasHerbal]
+        )
+    ]
     public static let buildingNames = [
         "Oikos", "Stratopedon", "Pyrgos", "Campo", "Allevamento", "Palizzata",
-        "Mura", "Miniera", "Deposito", "Porto", "Scuola"
+        "Mura", "Miniera", "Deposito", "Porto", "Scuola", "Mercato"
     ]
-    public static let buildingProduces = [[0], [1, 2], [3], [], [], [], [], [], [], [], []]
+    public static let buildingProduces = [[0], [1, 2], [3], [], [], [], [], [], [], [], [], []]
     public static let productionQueueLimit = 5
-    public static let buildingCapacity = [8, 6, 4, 0, 0, 0, 0, 0, 4, 4, 0]
-    public static let buildingHitPoints: [Float] = [1200, 900, 700, 320, 380, 520, 1100, 560, 720, 850, 780]
-    public static let buildingDefense = [4, 3, 5, 1, 1, 3, 7, 2, 3, 4, 3]
-    public static let buildingBaseAttack = [0, 0, 2, 0, 0, 0, 0, 0, 0, 1, 0]
+    public static let buildingCapacity = [8, 6, 4, 0, 0, 0, 0, 0, 4, 4, 0, 2]
+    public static let buildingHitPoints: [Float] = [1200, 900, 700, 320, 380, 520, 1100, 560, 720, 850, 780, 760]
+    public static let buildingDefense = [4, 3, 5, 1, 1, 3, 7, 2, 3, 4, 3, 3]
+    public static let buildingBaseAttack = [0, 0, 2, 0, 0, 0, 0, 0, 0, 1, 0, 0]
     public static let buildingCost = [
         [80, 160, 80, 40], [0, 120, 40, 0], [0, 80, 80, 20],
         [40, 45, 0, 0], [55, 70, 0, 0], [0, 22, 2, 0], [0, 6, 32, 0],
-        [0, 90, 45, 0], [0, 100, 35, 0], [0, 130, 90, 45], [0, 140, 80, 100]
+        [0, 90, 45, 0], [0, 100, 35, 0], [0, 130, 90, 45], [0, 140, 80, 100],
+        [40, 150, 70, 60]
     ]
     public static let startingPopulationCap = 200
     public static let populationUpgradeAmount = 50
@@ -315,14 +436,15 @@ public enum GameRules {
     public static let buildingUpgradeBaseCost = [
         [80, 120, 80, 40], [0, 140, 80, 40], [0, 100, 140, 60],
         [60, 70, 0, 0], [70, 90, 0, 0], [0, 120, 100, 0], [0, 80, 140, 20],
-        [0, 100, 80, 20], [0, 120, 70, 20], [0, 140, 100, 60], [0, 160, 100, 120]
+        [0, 100, 80, 20], [0, 120, 70, 20], [0, 140, 100, 60], [0, 160, 100, 120],
+        [60, 170, 90, 90]
     ]
     public static let buildingAttackRange: Float = 9
     public static let buildingAttackCooldown: Float = 0.75
     public static let buildingDamagePerPoint: Float = 0.035
     public static let buildingFootprint = 5
     public static let defenseSegmentSpacing: Float = 4
-    public static let constructionWorkSeconds: [Float] = [24, 20, 22, 8, 10, 5, 9, 13, 14, 24, 18]
+    public static let constructionWorkSeconds: [Float] = [24, 20, 22, 8, 10, 5, 9, 13, 14, 24, 18, 20]
 
     public static let resourceFootprint = 3
     public static let resourceAmount = 420
@@ -373,6 +495,12 @@ public enum GameRules {
     public static let firstEnemyFaction = 1
     public static let enemyStartingPopulationCap = 80
     public static let enemyStartingResources = [260, 320, 180, 90]
+    public static let defaultFactionRelations: [[GameDiplomaticStatus]] = [
+        [.allied, .hostile, .hostile, .hostile],
+        [.hostile, .allied, .neutral, .neutral],
+        [.hostile, .neutral, .allied, .neutral],
+        [.hostile, .neutral, .neutral, .allied]
+    ]
     public static let workerCapacity = 10
     public static let harvestSeconds: Float = 0.7
     public static let planHorizon = 9

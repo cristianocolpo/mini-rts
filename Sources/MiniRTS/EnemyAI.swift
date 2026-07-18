@@ -1,4 +1,5 @@
 import Foundation
+import MiniRTSCore
 import simd
 
 struct EnemyAIState {
@@ -366,6 +367,98 @@ extension Renderer {
         faction == Renderer.playerFaction
     }
 
+    func setPlayerRelation(with faction: Int, to status: DiplomaticStatus) {
+        guard faction != Renderer.playerFaction else { return }
+        if usesSharedGameplay {
+            submitGameplayCommand(MultiplayerCommand(
+                kind: "relation",
+                target: faction,
+                command: status.rawValue
+            ))
+            return
+        }
+        ensureFaction(faction)
+        factionRelations[Renderer.playerFaction][faction] = status
+        factionRelations[faction][Renderer.playerFaction] = status
+        for index in units.indices {
+            units[index].enemy = isHostileToPlayer(units[index].faction)
+            if units[index].faction != Renderer.playerFaction { units[index].selected = false }
+        }
+        for index in buildings.indices {
+            buildings[index].enemy = isHostileToPlayer(buildings[index].faction)
+            if buildings[index].faction != Renderer.playerFaction { buildings[index].selected = false }
+        }
+        rebuildUnitGrid()
+        fogBufferDirty = true
+        minimapTextureDirty = true
+        minimap?.needsDisplay = true
+        unitSummary?.needsDisplay = true
+    }
+
+    func quickTrade(with faction: Int) -> String {
+        let playerKinds = resourceStock.indices.sorted { resourceStock[$0] > resourceStock[$1] }
+        guard let sendKind = playerKinds.first else { return "Nessuna risorsa disponibile." }
+        let receiveKind = (sendKind + 1) % Renderer.resourceTypeCount
+        return tradeOffer(
+            with: faction, sendKind: sendKind, sendAmount: 50,
+            receiveKind: receiveKind, receiveAmount: tradeReceiveLimit(for: 50)
+        )
+    }
+
+    func hasCompletedMarket(faction: Int = Renderer.playerFaction) -> Bool {
+        buildings.indices.contains {
+            buildings[$0].faction == faction && buildings[$0].kind == Renderer.marketKind
+                && buildingIsComplete($0)
+        }
+    }
+
+    func tradeReceiveLimit(for offeredAmount: Int) -> Int {
+        let rate: Float = technologyIsResearched(Renderer.technologyGlassblowing) ? 1 : 0.8
+        return Int((Float(max(0, offeredAmount)) * rate).rounded(.down))
+    }
+
+    func tradeOffer(
+        with faction: Int, sendKind: Int, sendAmount: Int,
+        receiveKind: Int, receiveAmount: Int
+    ) -> String {
+        guard hasCompletedMarket() else { return "Costruisci e completa un Mercato per commerciare." }
+        guard relation(between: Renderer.playerFaction, faction).canTrade else {
+            return "Serve un'alleanza per commerciare."
+        }
+        guard (0..<Renderer.resourceTypeCount).contains(sendKind),
+              (0..<Renderer.resourceTypeCount).contains(receiveKind), sendKind != receiveKind,
+              sendAmount > 0, receiveAmount > 0 else { return "L'offerta non è valida." }
+        guard receiveAmount <= tradeReceiveLimit(for: sendAmount) else {
+            return "La controfferta supera il valore accettabile."
+        }
+        ensureFaction(faction)
+        guard resourceStock[sendKind] >= sendAmount else {
+            return "Non hai abbastanza \(Renderer.resourceNames[sendKind])."
+        }
+        guard factionResourceStock[faction][receiveKind] >= receiveAmount else {
+            return "\(factionProfile(for: faction).name) non dispone della quantità richiesta."
+        }
+        if usesSharedGameplay {
+            submitGameplayCommand(MultiplayerCommand(
+                kind: "trade",
+                units: [sendKind, sendAmount, receiveKind, receiveAmount],
+                target: faction
+            ))
+            return "Proposta inviata: lo scambio sarà registrato nello stato condiviso."
+        }
+        var send = Array(repeating: 0, count: Renderer.resourceTypeCount)
+        var receive = Array(repeating: 0, count: Renderer.resourceTypeCount)
+        send[sendKind] = sendAmount
+        receive[receiveKind] = receiveAmount
+        factionResourceStock[Renderer.playerFaction] = resourceStock
+        guard tradeResources(
+            from: Renderer.playerFaction, to: faction, send: send, receive: receive
+        ) else { return "Scambio non disponibile." }
+        resourceStock = factionResourceStock[Renderer.playerFaction]
+        resourceBar?.needsDisplay = true
+        return "Accordo concluso: \(sendAmount) \(Renderer.resourceNames[sendKind]) per \(receiveAmount) \(Renderer.resourceNames[receiveKind])."
+    }
+
     func factionCanPay(_ cost: [Int], faction: Int) -> Bool {
         ensureFaction(faction)
         for i in 0..<Renderer.resourceTypeCount where factionResourceStock[faction][i] < cost[i] {
@@ -383,7 +476,16 @@ extension Renderer {
 
     func tradeResources(from sender: Int, to receiver: Int, send: [Int], receive: [Int]) -> Bool {
         guard sender != receiver, relation(between: sender, receiver).canTrade || relation(between: receiver, sender).canTrade else { return false }
+        if sender == Renderer.playerFaction || receiver == Renderer.playerFaction {
+            guard hasCompletedMarket() else { return false }
+        }
+        guard send.count == Renderer.resourceTypeCount, receive.count == Renderer.resourceTypeCount,
+              send.allSatisfy({ $0 >= 0 }), receive.allSatisfy({ $0 >= 0 }) else { return false }
         guard factionCanPay(send, faction: sender), factionCanPay(receive, faction: receiver) else { return false }
+        for i in 0..<Renderer.resourceTypeCount {
+            guard factionResourceStock[sender][i] <= MultiplayerProtocol.maxResourceAmount - receive[i],
+                  factionResourceStock[receiver][i] <= MultiplayerProtocol.maxResourceAmount - send[i] else { return false }
+        }
         payFactionCost(send, faction: sender)
         payFactionCost(receive, faction: receiver)
         for i in 0..<Renderer.resourceTypeCount {

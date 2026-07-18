@@ -59,7 +59,7 @@ struct MRTSAnimatedUnitMesh {
 };
 
 struct MRTSWindowsAssets {
-    static constexpr int32_t buildingMeshCount = 13;
+    static constexpr int32_t buildingMeshCount = 14;
     static constexpr int32_t unitMeshCount = 4;
     static constexpr int32_t unitLODCount = 3;
 

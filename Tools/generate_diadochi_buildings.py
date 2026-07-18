@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Build the eleven Diadochi structures and their shared texture maps in Blender.
+"""Build the twelve Diadochi structures and their shared texture maps in Blender.
 
 Run from the repository root with:
     blender --background --python Tools/generate_diadochi_buildings.py
@@ -982,6 +982,55 @@ def build_scuola() -> None:
     )
 
 
+def build_mercato() -> None:
+    collection, root = make_asset_collection("mercato")
+    cube(collection, root, "mercato_paved_base", (4.30, 3.82, 0.18), (0.0, 0.0, 0.09), "paving")
+    cube(collection, root, "mercato_back_shop", (3.82, 1.12, 1.20), (0.0, 1.05, 0.78), "plaster")
+    cube(collection, root, "mercato_back_foot", (3.94, 1.22, 0.22), (0.0, 1.05, 0.28), "limestone")
+    frieze_band(collection, root, "mercato_back", 3.86, 0.47, 1.34)
+    tile_roof(collection, root, "mercato_back", 4.08, 1.52, 1.43, 1.82, y_offset=1.03, ridges=12)
+
+    for index, x in enumerate((-1.65, -0.55, 0.55, 1.65)):
+        column(collection, root, f"mercato_column_{index}", (x, -1.18, 0.18), 1.40, 0.105)
+    cube(collection, root, "mercato_portico_beam", (3.72, 0.18, 0.17), (0.0, -1.18, 1.61), "limestone")
+    cube(collection, root, "mercato_portico_frieze", (3.66, 0.12, 0.15), (0.0, -1.29, 1.45), "frieze")
+
+    for index, x in enumerate((-1.10, 0.0, 1.10)):
+        cube(collection, root, f"mercato_counter_{index}", (0.88, 0.48, 0.68), (x, -0.36, 0.52), "crate_wood")
+        cube(collection, root, f"mercato_counter_top_{index}", (0.98, 0.58, 0.10), (x, -0.36, 0.91), "dark_wood")
+        for side in (-1, 1):
+            post_with_point(
+                collection, root, f"mercato_awning_post_{index}_{side}",
+                x + side * 0.43, -0.36, 0.90, 1.00, 0.045, "dark_wood",
+            )
+        cube(
+            collection, root, f"mercato_awning_{index}", (0.98, 0.78, 0.075),
+            (x, -0.31, 1.76), "blue_cloth", rotation=(0.10, 0.0, 0.0),
+        )
+
+    amphora(collection, root, "mercato_amphora_a", (-1.72, 0.30, 0.18), 0.92)
+    amphora(collection, root, "mercato_amphora_b", (-1.38, 0.34, 0.18), 0.72)
+    crate(collection, root, "mercato_crate", (1.56, 0.28, 0.18), (0.52, 0.46, 0.42))
+    sack(collection, root, "mercato_sack_a", (1.22, 0.31, 0.18), 0.78)
+    sack(collection, root, "mercato_sack_b", (0.82, 0.34, 0.18), 0.66)
+
+    # A bronze balance makes the market silhouette readable from the game camera.
+    cylinder(collection, root, "mercato_scale_post", 0.035, 0.72, (0.0, -0.34, 1.31), "bronze", 8)
+    beam_between(
+        collection, root, "mercato_scale_beam",
+        (-0.34, -0.34, 1.62), (0.34, -0.34, 1.62), 0.045, "bronze", round_beam=True,
+    )
+    for side in (-1, 1):
+        beam_between(
+            collection, root, f"mercato_scale_chain_{side}",
+            (side * 0.28, -0.34, 1.62), (side * 0.28, -0.34, 1.35), 0.018, "bronze", round_beam=True,
+        )
+        cylinder(
+            collection, root, f"mercato_scale_pan_{side}", 0.16, 0.025,
+            (side * 0.28, -0.34, 1.33), "bronze", 12,
+        )
+
+
 BUILDERS = (
     build_oikos,
     build_stratopedon,
@@ -994,6 +1043,7 @@ BUILDERS = (
     build_deposito,
     build_porto,
     build_scuola,
+    build_mercato,
 )
 
 EXTRA_BUILDERS = (
@@ -1003,7 +1053,7 @@ EXTRA_BUILDERS = (
 
 PRIMARY_NAMES = (
     "oikos", "stratopedon", "pyrgos", "campo", "allevamento",
-    "palizzata", "mura", "miniera", "deposito", "porto", "scuola",
+    "palizzata", "mura", "miniera", "deposito", "porto", "scuola", "mercato",
 )
 
 

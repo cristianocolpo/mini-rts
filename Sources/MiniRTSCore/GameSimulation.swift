@@ -20,13 +20,12 @@ public enum MultiplayerSnapshotPrivacy {
         for index in grid.indices where grid[index] == MultiplayerProtocol.visibilityVisible {
             grid[index] = MultiplayerProtocol.visibilityExplored
         }
-        let viewerTeam = team(for: faction, in: snapshot.factionTeams)
         for unit in snapshot.units where unit.health > 0 && unit.garrisonedIn < 0
-            && team(for: unit.faction, in: snapshot.factionTeams) == viewerTeam {
+            && factionsAreAllied(unit.faction, faction, in: snapshot) {
             reveal(x: unit.x, z: unit.z, radius: 11, in: &grid)
         }
         for building in snapshot.buildings where building.health > 0
-            && team(for: building.faction, in: snapshot.factionTeams) == viewerTeam {
+            && factionsAreAllied(building.faction, faction, in: snapshot) {
             reveal(x: building.x, z: building.z, radius: 18, in: &grid)
         }
         return grid
@@ -60,7 +59,7 @@ public enum MultiplayerSnapshotPrivacy {
             snapshot.units[index].enemy = factionsAreHostile(
                 state.faction,
                 faction,
-                teams: snapshot.factionTeams
+                in: snapshot
             )
             guard snapshot.units[index].enemy else { continue }
             if state.health <= 0 || state.garrisonedIn >= 0 {
@@ -82,7 +81,7 @@ public enum MultiplayerSnapshotPrivacy {
             snapshot.buildings[index].enemy = factionsAreHostile(
                 state.faction,
                 faction,
-                teams: snapshot.factionTeams
+                in: snapshot
             )
             if snapshot.buildings[index].enemy && state.health <= 0 {
                 hiddenBuildings.insert(index)
@@ -119,8 +118,30 @@ public enum MultiplayerSnapshotPrivacy {
         teams.indices.contains(faction) ? teams[faction] : faction
     }
 
-    private static func factionsAreHostile(_ lhs: Int, _ rhs: Int, teams: [Int]) -> Bool {
-        team(for: lhs, in: teams) != team(for: rhs, in: teams)
+    private static func factionsAreAllied(
+        _ lhs: Int, _ rhs: Int, in snapshot: MultiplayerSnapshot
+    ) -> Bool {
+        if lhs == rhs { return true }
+        if let relation = relation(lhs, rhs, in: snapshot.factionRelations) {
+            return relation == GameDiplomaticStatus.allied.rawValue
+        }
+        return team(for: lhs, in: snapshot.factionTeams) == team(for: rhs, in: snapshot.factionTeams)
+    }
+
+    private static func factionsAreHostile(
+        _ lhs: Int, _ rhs: Int, in snapshot: MultiplayerSnapshot
+    ) -> Bool {
+        if let forward = relation(lhs, rhs, in: snapshot.factionRelations),
+           let reverse = relation(rhs, lhs, in: snapshot.factionRelations) {
+            return forward == GameDiplomaticStatus.hostile.rawValue
+                || reverse == GameDiplomaticStatus.hostile.rawValue
+        }
+        return team(for: lhs, in: snapshot.factionTeams) != team(for: rhs, in: snapshot.factionTeams)
+    }
+
+    private static func relation(_ lhs: Int, _ rhs: Int, in values: [[Int]]) -> Int? {
+        guard values.indices.contains(lhs), values[lhs].indices.contains(rhs) else { return nil }
+        return values[lhs][rhs]
     }
 
     private static func reveal(
@@ -193,11 +214,19 @@ public enum MultiplayerSnapshotPrivacy {
             ? snapshot.factionPopulationCaps[faction] : 0
         snapshot.resourceStock = viewerStock
         snapshot.populationCap = viewerCap
-        snapshot.factionResourceStock = Array(
+        var visibleStocks = Array(
             repeating: emptyStock,
             count: MultiplayerProtocol.maxSnapshotFactions
         )
-        snapshot.factionResourceStock[faction] = viewerStock
+        visibleStocks[faction] = viewerStock
+        for partner in visibleStocks.indices where partner != faction {
+            guard factionsAreAllied(partner, faction, in: snapshot),
+                  snapshot.factionResourceStock.indices.contains(partner) else { continue }
+            visibleStocks[partner] = padded(
+                snapshot.factionResourceStock[partner], count: GameRules.resourceTypeCount
+            )
+        }
+        snapshot.factionResourceStock = visibleStocks
         snapshot.factionPopulationCaps = Array(
             repeating: 0,
             count: MultiplayerProtocol.maxSnapshotFactions
@@ -353,7 +382,11 @@ public final class GameSimulation {
     public private(set) var factionResourceStock: [[Int]]
     public private(set) var factionPopulationCaps: [Int]
     public private(set) var factionTeams: [Int]
+    public private(set) var factionRelations: [[GameDiplomaticStatus]]
     public private(set) var unitUpgradeLevels: [Int]
+    public private(set) var researchedTechnologies: Set<Int>
+    public private(set) var activeTechnology: Int
+    public private(set) var technologyResearchRemaining: Float
     public private(set) var populationCap: Int
     public private(set) var frame = 0
     public private(set) var match: GameMatchState = .running
@@ -427,7 +460,11 @@ public final class GameSimulation {
             aiDifficulty.startingPopulationCap
         ]
         factionTeams = [0, 1, 1, 1]
+        factionRelations = GameRules.defaultFactionRelations
         unitUpgradeLevels = Array(repeating: 1, count: GameRules.unitTypeCount)
+        researchedTechnologies = []
+        activeTechnology = -1
+        technologyResearchRemaining = 0
         self.aiDifficulty = aiDifficulty
         enemyThinkTimer = aiDifficulty.thinkInterval
         enemyAttackTimer = aiDifficulty.attackDelay
@@ -499,6 +536,7 @@ public final class GameSimulation {
             factionResourceStock: factionResourceStock,
             factionPopulationCaps: factionPopulationCaps,
             factionTeams: factionTeams,
+            factionRelations: factionRelations.map { $0.map(\.rawValue) },
             unitUpgradeLevels: unitUpgradeLevels,
             populationCap: populationCap,
             resources: resourceNodes.map {
@@ -506,7 +544,10 @@ public final class GameSimulation {
                     x: $0.position.x, y: $0.position.y, z: $0.position.z,
                     amount: $0.amount, kind: $0.kind, style: $0.style
                 )
-            }
+            },
+            researchedTechnologies: researchedTechnologies.sorted(),
+            activeTechnology: activeTechnology,
+            technologyResearchRemaining: technologyResearchRemaining
         )
     }
 
@@ -545,6 +586,24 @@ public final class GameSimulation {
         guard (0..<MultiplayerProtocol.maxSnapshotFactions).contains(faction) else { return }
         visibilityViewerFaction = faction
         refreshVisibility(for: faction)
+    }
+
+    public func relation(between lhs: Int, _ rhs: Int) -> GameDiplomaticStatus {
+        guard lhs >= 0, rhs >= 0 else { return .hostile }
+        ensureFaction(max(lhs, rhs))
+        return factionRelations[lhs][rhs]
+    }
+
+    public func hasCompletedMarket(faction: Int = GameRules.playerFaction) -> Bool {
+        buildings.indices.contains {
+            buildings[$0].faction == faction && buildings[$0].kind == GameRules.marketKind
+                && buildingIsComplete($0)
+        }
+    }
+
+    public func tradeReceiveLimit(for offeredAmount: Int) -> Int {
+        let rate: Float = technologyIsResearched(GameRules.technologyGlassblowing) ? 1 : 0.8
+        return Int((Float(max(0, offeredAmount)) * rate).rounded(.down))
     }
 
     public func visibilityState(at cell: Int) -> UInt8 {
@@ -600,7 +659,11 @@ public final class GameSimulation {
         factionResourceStock = snapshot.factionResourceStock
         factionPopulationCaps = snapshot.factionPopulationCaps
         factionTeams = snapshot.factionTeams
+        factionRelations = decodedRelations(snapshot.factionRelations)
         unitUpgradeLevels = padded(snapshot.unitUpgradeLevels, count: GameRules.unitTypeCount, fill: 1)
+        researchedTechnologies = Set(snapshot.researchedTechnologies.filter(GameRules.technologies.indices.contains))
+        activeTechnology = GameRules.technologies.indices.contains(snapshot.activeTechnology) ? snapshot.activeTechnology : -1
+        technologyResearchRemaining = max(0, snapshot.technologyResearchRemaining)
         populationCap = snapshot.populationCap
         frame = max(frame, snapshot.frame)
         while factionResourceStock.count < 4 {
@@ -608,6 +671,14 @@ public final class GameSimulation {
         }
         while factionPopulationCaps.count < 4 { factionPopulationCaps.append(GameRules.enemyStartingPopulationCap) }
         while factionTeams.count < 4 { factionTeams.append(1) }
+        while factionRelations.count < MultiplayerProtocol.maxSnapshotFactions {
+            factionRelations.append(Array(repeating: .neutral, count: MultiplayerProtocol.maxSnapshotFactions))
+        }
+        for faction in factionRelations.indices {
+            while factionRelations[faction].count < MultiplayerProtocol.maxSnapshotFactions {
+                factionRelations[faction].append(faction == factionRelations[faction].count ? .allied : .neutral)
+            }
+        }
         for faction in factionResourceStock.indices {
             factionResourceStock[faction] = padded(
                 factionResourceStock[faction], count: GameRules.resourceTypeCount
@@ -646,12 +717,33 @@ public final class GameSimulation {
         flowsDirty = true
     }
 
+    private func decodedRelations(_ values: [[Int]]) -> [[GameDiplomaticStatus]] {
+        guard !values.isEmpty else { return GameRules.defaultFactionRelations }
+        var result = Array(
+            repeating: Array(
+                repeating: GameDiplomaticStatus.neutral,
+                count: MultiplayerProtocol.maxSnapshotFactions
+            ),
+            count: MultiplayerProtocol.maxSnapshotFactions
+        )
+        for faction in result.indices { result[faction][faction] = .allied }
+        for row in values.indices where result.indices.contains(row) {
+            for column in values[row].indices where result[row].indices.contains(column) {
+                if let status = GameDiplomaticStatus(rawValue: values[row][column]) {
+                    result[row][column] = status
+                }
+            }
+        }
+        return result
+    }
+
     private func tick() {
         frame += 1
         drainCommands()
         updateGathering(dt: Self.fixedTick)
         updateConstruction(dt: Self.fixedTick)
         updateProduction(dt: Self.fixedTick)
+        updateTechnologyResearch(dt: Self.fixedTick)
         updateBuildingIncome(dt: Self.fixedTick)
         updateEnemyAI(dt: Self.fixedTick)
         let holding = updateCombat(dt: Self.fixedTick)
@@ -706,11 +798,63 @@ public final class GameSimulation {
         case "garrison": garrison(command.units, in: command.building)
         case "produce": queueUnit(command.unitKind, in: command.building)
         case "unitUpgrade": upgradeUnit(command.unitKind, in: command.building)
+        case "technology": researchTechnology(command.command, in: command.building)
+        case "relation": setPlayerRelation(with: command.target, rawStatus: command.command)
+        case "trade": tradeResources(with: command.target, values: command.units)
         case "upgrade": upgradeBuilding(command.building)
         case "cancelQueue": cancelProduction(in: command.building)
         case "eject": ejectGarrison(from: command.building)
         default: break
         }
+    }
+
+    private func setPlayerRelation(with faction: Int, rawStatus: Int) {
+        guard faction > GameRules.playerFaction,
+              faction < MultiplayerProtocol.maxSnapshotFactions,
+              let status = GameDiplomaticStatus(rawValue: rawStatus) else { return }
+        ensureFaction(faction)
+        factionRelations[GameRules.playerFaction][faction] = status
+        factionRelations[faction][GameRules.playerFaction] = status
+        for index in units.indices {
+            units[index].enemy = factionsAreHostile(units[index].faction, GameRules.playerFaction)
+            if units[index].attackTarget >= 0,
+               units.indices.contains(units[index].attackTarget),
+               !factionsAreHostile(units[index].faction, units[units[index].attackTarget].faction) {
+                clearOrder(index)
+            }
+        }
+        for index in buildings.indices {
+            buildings[index].enemy = factionsAreHostile(buildings[index].faction, GameRules.playerFaction)
+        }
+        flowsDirty = true
+        refreshVisibility(for: GameRules.playerFaction)
+    }
+
+    private func tradeResources(with faction: Int, values: [Int]) {
+        guard values.count == 4, faction > GameRules.playerFaction,
+              faction < MultiplayerProtocol.maxSnapshotFactions,
+              relation(between: GameRules.playerFaction, faction).canTrade,
+              hasCompletedMarket() else { return }
+        let sendKind = values[0]
+        let sendAmount = values[1]
+        let receiveKind = values[2]
+        let receiveAmount = values[3]
+        guard (0..<GameRules.resourceTypeCount).contains(sendKind),
+              (0..<GameRules.resourceTypeCount).contains(receiveKind),
+              sendKind != receiveKind, sendAmount > 0, receiveAmount > 0,
+              receiveAmount <= tradeReceiveLimit(for: sendAmount) else { return }
+        ensureFaction(faction)
+        guard resourceStock[sendKind] >= sendAmount,
+              factionResourceStock[faction][receiveKind] >= receiveAmount,
+              resourceStock[receiveKind] <= MultiplayerProtocol.maxResourceAmount - receiveAmount,
+              factionResourceStock[faction][sendKind] <= MultiplayerProtocol.maxResourceAmount - sendAmount else {
+            return
+        }
+        resourceStock[sendKind] -= sendAmount
+        resourceStock[receiveKind] += receiveAmount
+        factionResourceStock[GameRules.playerFaction] = resourceStock
+        factionResourceStock[faction][sendKind] += sendAmount
+        factionResourceStock[faction][receiveKind] -= receiveAmount
     }
 
     private func setGroupOrder(
@@ -1299,8 +1443,9 @@ public final class GameSimulation {
                     $0.faction == GameRules.playerFaction && $0.kind == GameRules.depotKind
                         && $0.health > 0 && $0.constructionProgress >= 1
                 }
+                let depotBonus: Float = technologyIsResearched(GameRules.technologyPortWarehouses) ? 0.40 : 0.25
                 let delivered = hasDepot
-                    ? units[index].carrying + max(1, units[index].carrying / 4)
+                    ? units[index].carrying + max(1, Int(Float(units[index].carrying) * depotBonus))
                     : units[index].carrying
                 resourceStock[kind] += delivered
                 ensureFaction(GameRules.playerFaction)
@@ -1490,6 +1635,32 @@ public final class GameSimulation {
         unitUpgradeLevels[kind] += 1
     }
 
+    private func researchTechnology(_ technology: Int, in building: Int) {
+        guard GameRules.technologies.indices.contains(technology), buildingIsComplete(building),
+              buildings[building].faction == GameRules.playerFaction,
+              buildings[building].kind == GameRules.schoolKind,
+              activeTechnology < 0, !researchedTechnologies.contains(technology) else { return }
+        let definition = GameRules.technologies[technology]
+        guard definition.prerequisites.allSatisfy(researchedTechnologies.contains) else { return }
+        guard canPay(definition.cost) else { return }
+        pay(definition.cost)
+        activeTechnology = technology
+        technologyResearchRemaining = definition.researchSeconds
+    }
+
+    private func updateTechnologyResearch(dt: Float) {
+        guard activeTechnology >= 0 else { return }
+        let speed: Float = technologyIsResearched(GameRules.technologyAntikythera) ? 1.25 : 1
+        technologyResearchRemaining = max(0, technologyResearchRemaining - dt * speed)
+        guard technologyResearchRemaining == 0 else { return }
+        researchedTechnologies.insert(activeTechnology)
+        activeTechnology = -1
+    }
+
+    private func technologyIsResearched(_ technology: Int) -> Bool {
+        researchedTechnologies.contains(technology)
+    }
+
     private func upgradeBuilding(_ building: Int) {
         guard buildingIsComplete(building), buildings[building].faction == GameRules.playerFaction,
               buildings[building].level < GameRules.maxBuildingLevel else { return }
@@ -1537,13 +1708,23 @@ public final class GameSimulation {
                     && $1.workBuilding == index && $1.goal < 0 && $1.path.isEmpty ? 1 : 0)
             }
             let level = max(1, buildings[index].level)
-            if buildings[index].kind == GameRules.fieldKind { income[GameRules.food] += workers * 2 * level }
-            if buildings[index].kind == GameRules.livestockKind { income[GameRules.food] += workers * 3 * level }
+            let watermillMultiplier: Float = technologyIsResearched(GameRules.technologyWatermill) ? 1.2 : 1
+            if buildings[index].kind == GameRules.fieldKind {
+                income[GameRules.food] += Int(ceil(Float(workers * 2 * level) * watermillMultiplier))
+            }
+            if buildings[index].kind == GameRules.livestockKind {
+                income[GameRules.food] += Int(ceil(Float(workers * 3 * level) * watermillMultiplier))
+            }
             if buildings[index].kind == GameRules.mineKind { income[GameRules.gold] += 2 * level }
             if buildings[index].kind == GameRules.portKind {
-                income[GameRules.food] += level
-                income[GameRules.gold] += level
+                let portIncome = technologyIsResearched(GameRules.technologyPortWarehouses)
+                    ? Int(ceil(Float(level) * 1.5)) : level
+                income[GameRules.food] += portIncome
+                income[GameRules.gold] += portIncome
             }
+        }
+        if technologyIsResearched(GameRules.technologyAntikythera) {
+            income = income.map { $0 > 0 ? Int(ceil(Float($0) * 1.1)) : 0 }
         }
         for kind in income.indices {
             resourceStock[kind] += income[kind]
@@ -1599,6 +1780,11 @@ public final class GameSimulation {
             factionPopulationCaps.append(aiDifficulty.startingPopulationCap)
         }
         while factionTeams.count <= faction { factionTeams.append(1) }
+        while factionRelations.count <= faction {
+            let next = factionRelations.count
+            factionRelations.append((0...next).map { $0 == next ? .allied : .neutral })
+            for row in 0..<next { factionRelations[row].append(.neutral) }
+        }
         while factionResourceStock[faction].count < GameRules.resourceTypeCount {
             factionResourceStock[faction].append(0)
         }
@@ -1613,12 +1799,14 @@ public final class GameSimulation {
 
     private func workerCapacity(for index: Int) -> Int {
         let kind = min(GameRules.unitTypeCount - 1, max(0, units[index].kind))
-        return GameRules.workerCapacity + (unitUpgradeLevels[kind] - 1) * 4
+        let logistics = technologyIsResearched(GameRules.technologyAmphoraStamps) ? 6 : 0
+        return GameRules.workerCapacity + (unitUpgradeLevels[kind] - 1) * 4 + logistics
     }
 
     private func harvestSeconds(for index: Int) -> Float {
         let kind = min(GameRules.unitTypeCount - 1, max(0, units[index].kind))
-        return max(0.35, GameRules.harvestSeconds - Float(unitUpgradeLevels[kind] - 1) * 0.12)
+        let seconds = max(0.35, GameRules.harvestSeconds - Float(unitUpgradeLevels[kind] - 1) * 0.12)
+        return technologyIsResearched(GameRules.technologyCrateuasHerbal) ? seconds * 0.85 : seconds
     }
 
     private func buildingIsComplete(_ index: Int) -> Bool {
@@ -1657,7 +1845,10 @@ public final class GameSimulation {
     }
 
     private func unitBuildTime(_ kind: Int, in building: Int) -> Float {
-        GameRules.unitBuildTime[kind] / (1 + Float(max(0, buildings[building].level - 1)) * 0.15)
+        var speed = 1 + Float(max(0, buildings[building].level - 1)) * 0.15
+        if buildings[building].faction == GameRules.playerFaction,
+           technologyIsResearched(GameRules.technologyPrecisionGears) { speed *= 1.15 }
+        return GameRules.unitBuildTime[kind] / speed
     }
 
     private func usedPopulation(faction: Int) -> Int {
@@ -1668,12 +1859,15 @@ public final class GameSimulation {
     private func factionsAreHostile(_ lhs: Int, _ rhs: Int) -> Bool {
         guard lhs >= 0, rhs >= 0 else { return true }
         ensureFaction(max(lhs, rhs))
-        return factionTeams[lhs] != factionTeams[rhs]
+        return factionRelations[lhs][rhs].canAttack || factionRelations[rhs][lhs].canAttack
     }
 
     private func friendlyDamage(kind: Int) -> Float {
         let kind = min(GameRules.unitTypeCount - 1, max(0, kind))
-        return GameRules.friendlyDamage * (1 + Float(unitUpgradeLevels[kind] - 1) * 0.25)
+        var damage = GameRules.friendlyDamage * (1 + Float(unitUpgradeLevels[kind] - 1) * 0.25)
+        if kind == 2, technologyIsResearched(GameRules.technologyChordTables) { damage *= 1.15 }
+        if kind == 2, technologyIsResearched(GameRules.technologyCalibratedArtillery) { damage *= 1.25 }
+        return damage
     }
 
     private func updateCombat(dt: Float) -> Set<Int> {
@@ -1695,8 +1889,12 @@ public final class GameSimulation {
                 holding.insert(index)
                 guard units[index].cooldown <= 0 else { continue }
                 units[index].cooldown = GameRules.attackCooldown
-                let damage = units[index].faction == GameRules.playerFaction
+                var damage = units[index].faction == GameRules.playerFaction
                     ? friendlyDamage(kind: units[index].kind) : GameRules.enemyDamage
+                if units[target].faction == GameRules.playerFaction {
+                    if technologyIsResearched(GameRules.technologyCourtPharmacology) { damage *= 0.95 }
+                    if technologyIsResearched(GameRules.technologyMithridaticAntidotes) { damage *= 0.90 }
+                }
                 units[target].health -= damage
                 if units[target].health <= 0 {
                     killUnit(target)
@@ -1828,7 +2026,9 @@ public final class GameSimulation {
                       range: GameRules.buildingAttackRange
                   ) else { continue }
             buildings[index].cooldown = GameRules.buildingAttackCooldown
-            units[target].health -= Float(attack) * GameRules.buildingDamagePerPoint
+            let technologyMultiplier: Float = buildings[index].faction == GameRules.playerFaction &&
+                technologyIsResearched(GameRules.technologyCalibratedArtillery) ? 1.25 : 1
+            units[target].health -= Float(attack) * GameRules.buildingDamagePerPoint * technologyMultiplier
             if units[target].health <= 0 { killUnit(target) }
         }
     }
@@ -2112,7 +2312,7 @@ public final class GameSimulation {
     }
 
     private func refreshVisibility(for faction: Int) {
-        guard visibilityByFaction.indices.contains(faction), factionTeams.indices.contains(faction) else {
+        guard visibilityByFaction.indices.contains(faction), factionRelations.indices.contains(faction) else {
             return
         }
         var grid = visibilityByFaction[faction]
@@ -2120,15 +2320,15 @@ public final class GameSimulation {
             grid[index] = MultiplayerProtocol.visibilityExplored
         }
 
-        let viewerTeam = factionTeams[faction]
         for unit in units where unit.health > 0 && unit.garrisonedIn < 0
-            && factionTeams.indices.contains(unit.faction)
-            && factionTeams[unit.faction] == viewerTeam {
-            reveal(unit.position, radius: Self.unitSightRadius, in: &grid)
+            && relation(between: unit.faction, faction) == .allied {
+            let radius = faction == GameRules.playerFaction &&
+                technologyIsResearched(GameRules.technologyCelestialCoordinates)
+                ? Self.unitSightRadius + 3 : Self.unitSightRadius
+            reveal(unit.position, radius: radius, in: &grid)
         }
         for building in buildings where building.health > 0
-            && factionTeams.indices.contains(building.faction)
-            && factionTeams[building.faction] == viewerTeam {
+            && relation(between: building.faction, faction) == .allied {
             reveal(building.position, radius: Self.buildingSightRadius, in: &grid)
         }
         visibilityByFaction[faction] = grid

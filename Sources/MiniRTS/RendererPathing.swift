@@ -1050,7 +1050,10 @@ extension Renderer {
                     $0.faction == Renderer.playerFaction && $0.kind == Renderer.depotKind &&
                     $0.health > 0 && $0.constructionProgress >= 1
                 }
-                let delivered = hasDepot ? units[i].carrying + max(1, units[i].carrying / 4) : units[i].carrying
+                let depotBonus: Float = technologyIsResearched(Renderer.technologyPortWarehouses) ? 0.40 : 0.25
+                let delivered = hasDepot
+                    ? units[i].carrying + max(1, Int(Float(units[i].carrying) * depotBonus))
+                    : units[i].carrying
                 resourceStock[kind] += delivered
                 factionResourceStock[Renderer.playerFaction][kind] = resourceStock[kind]
                 matchLogger?.logResourceChange(kind: kind, delta: delivered, value: resourceStock[kind])

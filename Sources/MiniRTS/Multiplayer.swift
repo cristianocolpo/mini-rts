@@ -217,6 +217,18 @@ extension Renderer {
             withNetworkBuilding(command.building) { cancelSelectedBuildingQueue() }
         case "eject":
             withNetworkBuilding(command.building) { ejectSelectedBuildingGarrison() }
+        case "relation":
+            guard let status = DiplomaticStatus(rawValue: command.command) else { return }
+            setPlayerRelation(with: command.target, to: status)
+        case "trade":
+            guard command.units.count == 4 else { return }
+            _ = tradeOffer(
+                with: command.target,
+                sendKind: command.units[0],
+                sendAmount: command.units[1],
+                receiveKind: command.units[2],
+                receiveAmount: command.units[3]
+            )
         default:
             break
         }
@@ -327,6 +339,7 @@ extension Renderer {
             factionResourceStock: factionResourceStock,
             factionPopulationCaps: factionPopulationCaps,
             factionTeams: factionTeams,
+            factionRelations: factionRelations.map { $0.map(\.rawValue) },
             unitUpgradeLevels: unitUpgradeLevels,
             populationCap: populationCap,
             resources: resourceNodes.map { resource in
@@ -338,7 +351,10 @@ extension Renderer {
                     kind: resource.kind,
                     style: resource.style
                 )
-            }
+            },
+            researchedTechnologies: researchedTechnologies.sorted(),
+            activeTechnology: activeTechnology,
+            technologyResearchRemaining: technologyResearchRemaining
         )
         guard multiplayer?.role == .host else { return snapshot }
         multiplayerVisibility = MultiplayerSnapshotPrivacy.updatedVisibility(
@@ -397,7 +413,8 @@ extension Renderer {
         buildings = snapshot.buildings.enumerated().map { index, state in
             var building = Building(position: SIMD3<Float>(state.x, state.y, state.z), kind: state.kind)
             building.level = state.level
-            building.selected = (selectedBuilding.map { $0 == index } ?? false) && !state.enemy && state.health > 0
+            building.selected = (selectedBuilding.map { $0 == index } ?? false) &&
+                state.faction == Renderer.playerFaction && state.health > 0
             building.health = state.health
             building.enemy = state.enemy
             building.faction = state.faction
@@ -429,9 +446,28 @@ extension Renderer {
         factionResourceStock = snapshot.factionResourceStock
         factionPopulationCaps = snapshot.factionPopulationCaps
         factionTeams = snapshot.factionTeams
+        if !snapshot.factionRelations.isEmpty {
+            let count = max(4, snapshot.factionRelations.count)
+            var relations = Array(
+                repeating: Array(repeating: DiplomaticStatus.neutral, count: count),
+                count: count
+            )
+            for faction in 0..<count { relations[faction][faction] = .allied }
+            for faction in snapshot.factionRelations.indices where faction < count {
+                for partner in snapshot.factionRelations[faction].indices where partner < count {
+                    relations[faction][partner] = DiplomaticStatus(
+                        rawValue: snapshot.factionRelations[faction][partner]
+                    ) ?? .hostile
+                }
+            }
+            factionRelations = relations
+        }
         for i in unitUpgradeLevels.indices where i < snapshot.unitUpgradeLevels.count {
             unitUpgradeLevels[i] = snapshot.unitUpgradeLevels[i]
         }
+        researchedTechnologies = Set(snapshot.researchedTechnologies.filter(Renderer.technologies.indices.contains))
+        activeTechnology = Renderer.technologies.indices.contains(snapshot.activeTechnology) ? snapshot.activeTechnology : -1
+        technologyResearchRemaining = max(0, snapshot.technologyResearchRemaining)
         populationCap = snapshot.populationCap
         frameIndex = max(frameIndex, snapshot.frame)
         applyMultiplayerVisibility(snapshot)

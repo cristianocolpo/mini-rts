@@ -3,7 +3,7 @@ import simd
 
 private let buildingModelAssetNames = [
     "oikos", "stratopedon", "pyrgos", "campo", "allevamento",
-    "palizzata", "mura", "miniera", "deposito", "porto", "scuola",
+    "palizzata", "mura", "miniera", "deposito", "porto", "scuola", "mercato",
     "palizzata-segment", "mura-segment"
 ]
 
@@ -24,7 +24,7 @@ private struct BuildingOBJError: Error {
 
 extension Renderer {
     static func loadBuildingMeshes() -> [BuildingMeshAsset] {
-        precondition(buildingModelAssetNames.count == buildingNames.count + 2, "Building assets need eleven primary meshes plus two defensive segments")
+        precondition(buildingModelAssetNames.count == buildingNames.count + 2, "Building assets need primary meshes plus two defensive segments")
         return buildingModelAssetNames.map { name in
             guard let url = assetURL(
                 name: name,

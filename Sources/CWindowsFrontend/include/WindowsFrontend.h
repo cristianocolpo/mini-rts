@@ -40,6 +40,8 @@ typedef enum MRTSFrontendActionID {
     MRTS_ACTION_PRODUCE = 8,
     MRTS_ACTION_BUILD = 9,
     MRTS_ACTION_UNIT_UPGRADE = 10,
+    MRTS_ACTION_DIPLOMACY_RELATION = 11,
+    MRTS_ACTION_DIPLOMACY_TRADE = 12,
     MRTS_ACTION_NEW_GAME = 1001,
     MRTS_ACTION_HOST_GAME = 1002,
     MRTS_ACTION_JOIN_GAME = 1003,
@@ -60,6 +62,12 @@ typedef struct MRTSFrontendEvent {
     float screenY1;
     float worldX;
     float worldZ;
+    int32_t faction;
+    int32_t relation;
+    int32_t offerKind;
+    int32_t offerAmount;
+    int32_t requestKind;
+    int32_t requestAmount;
 } MRTSFrontendEvent;
 
 typedef struct MRTSMenuSettings {
@@ -89,6 +97,14 @@ typedef struct MRTSHUDState {
     const MRTSHUDAction *actions;
     int32_t actionCount;
 } MRTSHUDState;
+
+typedef struct MRTSDiplomacyState {
+    int32_t marketAvailable;
+    int32_t receiveRatePercent;
+    int32_t relations[4];
+    int32_t partnerResources[16];
+    const char *messageUTF8;
+} MRTSDiplomacyState;
 
 typedef struct MRTSFrontendInput {
     int32_t quitRequested;
@@ -173,6 +189,10 @@ int32_t mrts_frontend_drain_events(
 );
 int32_t mrts_frontend_get_menu_settings(MRTSFrontend *frontend, MRTSMenuSettings *settings);
 void mrts_frontend_set_hud(MRTSFrontend *frontend, const MRTSHUDState *hud);
+void mrts_frontend_set_diplomacy(
+    MRTSFrontend *frontend,
+    const MRTSDiplomacyState *diplomacy
+);
 
 // Copies the deterministic terrain map. Heights are signed terrain levels and
 // water contains zero/non-zero values. Passing invalid data restores the

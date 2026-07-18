@@ -167,6 +167,10 @@ func testSnapshotValidationRejectsUnsafeState() {
     snapshot.visibilityViewerFaction = MultiplayerProtocol.maxSnapshotFactions
     eq(snapshot.validationError, .invalidSnapshotValue("visibility.viewerFaction"), "visibility viewer")
 
+    snapshot = emptySnapshot(frame: 1)
+    snapshot.factionRelations = [[GameDiplomaticStatus.allied.rawValue, 9]]
+    eq(snapshot.validationError, .invalidSnapshotValue("factionRelations"), "diplomacy relation value")
+
     let longName = String(repeating: "x", count: MultiplayerProtocol.maxClientNameBytes + 1)
     let envelope = MultiplayerEnvelope.makeHello(MultiplayerHello(clientName: longName))
     eq(
@@ -210,6 +214,7 @@ func testSnapshotEnvelopeRoundTripsEveryStateField() {
         factionResourceStock: [[1, 2], [3, 4]],
         factionPopulationCaps: [100, 120],
         factionTeams: [0, 1],
+        factionRelations: [[0, 2], [2, 0]],
         unitUpgradeLevels: [1, 2, 3, 1],
         populationCap: 200,
         resources: [resource],
@@ -234,10 +239,12 @@ func testSnapshotEnvelopeRoundTripsEveryStateField() {
         legacyObject.removeValue(forKey: "visibilityWidth")
         legacyObject.removeValue(forKey: "visibilityHeight")
         legacyObject.removeValue(forKey: "visibility")
+        legacyObject.removeValue(forKey: "factionRelations")
         let legacyData = try JSONSerialization.data(withJSONObject: legacyObject)
         let legacySnapshot = try JSONDecoder().decode(MultiplayerSnapshot.self, from: legacyData)
         eq(legacySnapshot.visibilityViewerFaction, -1, "legacy snapshot viewer default")
         eq(legacySnapshot.visibility, [], "legacy snapshot visibility default")
+        eq(legacySnapshot.factionRelations, [], "legacy snapshot diplomacy default")
 
         var legacyUnitObject = try JSONSerialization.jsonObject(
             with: JSONEncoder().encode(unit)
@@ -1367,6 +1374,110 @@ func testSimulationRejectsUnaffordableAndOutOfBoundsCommands() {
     check("seeded resource snapshot remains valid", seeded.makeSnapshot().isValid)
 }
 
+func testSchoolTechnologyResearchRespectsPrerequisitesAndSnapshots() {
+    var world = GameWorldBuilder.makeWorld(initialUnitCount: 1)
+    let schoolCell = GameWorldBuilder.index(x: 32, z: 32)
+    world.buildings.append(GameBuilding(
+        position: GameWorldBuilder.cellCenter(schoolCell), kind: GameRules.schoolKind
+    ))
+    world.buildingCells = GameWorldBuilder.makeBuildingCells(world.buildings)
+    world.blockedCells.formUnion(world.buildingCells)
+    let simulation = GameSimulation(
+        initialUnitCount: 1,
+        startingResourceStock: [2_000, 2_000, 2_000, 2_000],
+        initialWorld: world
+    )
+    simulation.enemyAIEnabled = false
+    let school = world.buildings.count - 1
+
+    simulation.apply(MultiplayerCommand(
+        kind: "technology", building: school,
+        command: GameRules.technologyPrecisionGears
+    ))
+    simulation.step()
+    eq(simulation.activeTechnology, -1, "technology prerequisites block research")
+
+    simulation.apply(MultiplayerCommand(
+        kind: "technology", building: school,
+        command: GameRules.technologyChordTables
+    ))
+    simulation.step()
+    eq(simulation.activeTechnology, GameRules.technologyChordTables, "school starts valid research")
+    for _ in 0..<1_000 { simulation.step() }
+    check(
+        "completed school technology is retained",
+        simulation.researchedTechnologies.contains(GameRules.technologyChordTables)
+    )
+    let snapshot = simulation.makeSnapshot()
+    check(
+        "technology is synchronized in snapshot",
+        snapshot.researchedTechnologies.contains(GameRules.technologyChordTables)
+    )
+}
+
+func testDiplomacyAndMarketTradeAreAuthoritative() {
+    let baseWorld = GameWorldBuilder.makeWorld(initialUnitCount: 1)
+    let withoutMarket = GameSimulation(
+        initialUnitCount: 1,
+        startingResourceStock: [500, 500, 500, 500],
+        initialWorld: baseWorld
+    )
+    withoutMarket.enemyAIEnabled = false
+    withoutMarket.apply(MultiplayerCommand(
+        kind: "relation", target: 1, command: GameDiplomaticStatus.allied.rawValue
+    ))
+    withoutMarket.apply(MultiplayerCommand(
+        kind: "trade", units: [0, 50, 1, 40], target: 1
+    ))
+    withoutMarket.step()
+    eq(withoutMarket.resourceStock, [500, 500, 500, 500], "market is required for trade")
+
+    var world = baseWorld
+    world.buildings.append(GameBuilding(
+        position: GameWorldBuilder.cellCenter(GameWorldBuilder.index(x: 30, z: 30)),
+        kind: GameRules.marketKind
+    ))
+    world.buildingCells = GameWorldBuilder.makeBuildingCells(world.buildings)
+    world.blockedCells.formUnion(world.buildingCells)
+    let simulation = GameSimulation(
+        initialUnitCount: 1,
+        startingResourceStock: [500, 500, 500, 500],
+        initialWorld: world
+    )
+    simulation.enemyAIEnabled = false
+
+    simulation.apply(MultiplayerCommand(
+        kind: "trade", units: [0, 50, 1, 40], target: 1
+    ))
+    simulation.step()
+    eq(simulation.resourceStock, [500, 500, 500, 500], "hostile faction cannot trade")
+
+    simulation.apply(MultiplayerCommand(
+        kind: "relation", target: 1, command: GameDiplomaticStatus.allied.rawValue
+    ))
+    simulation.apply(MultiplayerCommand(
+        kind: "trade", units: [0, 50, 1, 40], target: 1
+    ))
+    simulation.step()
+    eq(
+        simulation.relation(between: GameRules.playerFaction, 1),
+        .allied,
+        "relation command is authoritative"
+    )
+    let alliedView = simulation.makeSnapshot(forViewer: GameRules.playerFaction)
+    check(
+        "allied resource ledger is visible",
+        alliedView.factionResourceStock.indices.contains(1) &&
+            alliedView.factionResourceStock[1].contains(where: { $0 > 0 })
+    )
+
+    eq(simulation.resourceStock, [450, 540, 500, 500], "valid market trade changes player stock")
+    let snapshot = simulation.makeSnapshot()
+    eq(snapshot.factionRelations[0][1], GameDiplomaticStatus.allied.rawValue, "relation is synchronized")
+    eq(snapshot.factionResourceStock[1][0], 310, "partner receives offered resources")
+    eq(snapshot.factionResourceStock[1][1], 280, "partner pays requested resources")
+}
+
 print("Running multiplayer protocol tests...")
 testProtocolConstants()
 testCommandInitializerKeepsLegacyDefaults()
@@ -1401,6 +1512,8 @@ testEnemyAIResumesAbandonedSiteWithoutCrossingCompletedSegment()
 testEnemyAIConstructsProducesAndTargetsBuildingsDeterministically()
 testPlayerCommandsCannotControlEnemyUnits()
 testSimulationRejectsUnaffordableAndOutOfBoundsCommands()
+testSchoolTechnologyResearchRespectsPrerequisitesAndSnapshots()
+testDiplomacyAndMarketTradeAreAuthoritative()
 
 if failures == 0 {
     print("ALL OK")

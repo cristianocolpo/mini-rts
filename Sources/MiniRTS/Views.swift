@@ -83,7 +83,7 @@ final class CommandTooltipView: NSView {
 }
 final class UnitSummaryView: NSView {
     weak var renderer: Renderer?
-    let hoverTip = CommandTooltipView(frame: NSRect(x: 0, y: 0, width: 286, height: 92))
+    let hoverTip = CommandTooltipView(frame: NSRect(x: 0, y: 0, width: 340, height: 120))
     var hoverWork: DispatchWorkItem?
     var hoveredTipKey = -2
     override var isFlipped: Bool { true }
@@ -118,6 +118,10 @@ final class UnitSummaryView: NSView {
     }
     func drawSelectedBuildingHUD() {
         drawBuildingPanel(rect: buildingInfoRect())
+        if renderer?.selectedSchoolIndex() != nil {
+            drawTechnologyTree(rect: technologyAreaRect())
+            return
+        }
         let producibleKinds = visibleUnitKinds()
         for kind in producibleKinds {
             drawCard(kind: kind, rect: productionCardRect(kind, in: producibleKinds))
@@ -143,6 +147,7 @@ final class UnitSummaryView: NSView {
         case Renderer.depotKind: return "+25% alle risorse consegnate"
         case Renderer.portKind: return "+1 grano e argento/sec; richiede la costa"
         case Renderer.schoolKind: return "Ricerca tecnologie e miglioramenti della civiltà"
+        case Renderer.marketKind: return "Sblocca offerte diplomatiche e scambi di risorse personalizzati"
         default: return "Edificio \(Renderer.buildingNames[kind])"
         }
     }
@@ -151,7 +156,15 @@ final class UnitSummaryView: NSView {
         let key: Int
         let text: String
         let targetRect: NSRect
-        if renderer?.selectedBuildingIndex() != nil, buildingInfoRect().contains(point), let renderer {
+        if renderer?.selectedSchoolIndex() != nil,
+           let technology = (0..<Renderer.technologies.count).first(where: {
+               technologyCardRect($0, in: technologyAreaRect()).contains(point)
+           }), let renderer {
+            let definition = Renderer.technologies[technology]
+            key = 1_000 + technology
+            text = "\(definition.name)\n\(definition.summary)\n\(definition.historicalNote)\n\(renderer.technologyStatus(technology))"
+            targetRect = technologyCardRect(technology, in: technologyAreaRect())
+        } else if renderer?.selectedBuildingIndex() != nil, buildingInfoRect().contains(point), let renderer {
             key = -1
             text = "\(renderer.selectedBuildingTitleText())\n\(renderer.selectedBuildingHealthText())   \(renderer.selectedBuildingCombatText())\n\(renderer.selectedBuildingGarrisonText())"
             targetRect = buildingInfoRect()
@@ -245,6 +258,25 @@ final class UnitSummaryView: NSView {
         let left = buildingInfoRect().maxX + 10
         let right = queuePanelRect().minX - 10
         return NSRect(x: left, y: inner.minY, width: max(80, right - left), height: inner.height)
+    }
+    func technologyAreaRect() -> NSRect {
+        let inner = innerRect()
+        let left = buildingInfoRect().maxX + 10
+        return NSRect(x: left, y: inner.minY, width: max(80, inner.maxX - left), height: inner.height)
+    }
+    func technologyCardRect(_ technology: Int, in rect: NSRect) -> NSRect {
+        let gap: CGFloat = 8
+        let columns = 4
+        let rows = 3
+        let column = technology % columns
+        let row = technology / columns
+        let width = (rect.width - gap * CGFloat(columns - 1)) / CGFloat(columns)
+        let height = (rect.height - 24 - gap * CGFloat(rows - 1)) / CGFloat(rows)
+        return NSRect(
+            x: rect.minX + CGFloat(column) * (width + gap),
+            y: rect.minY + 20 + CGFloat(row) * (height + gap),
+            width: width, height: height
+        )
     }
     func visibleUnitKinds() -> [Int] {
         guard let renderer else { return [] }
@@ -421,6 +453,55 @@ final class UnitSummaryView: NSView {
         renderer.selectedBuildingQueueText().draw(in: NSRect(x: rect.minX + 10, y: rect.minY + 72, width: rect.width - 20, height: 18), withAttributes: textStyle(NSColor(white: 0.82, alpha: 1), 10, .regular))
         drawButton("Cancella", rect: cancelQueueButtonRect(in: rect), enabled: !queue.isEmpty)
     }
+    func drawTechnologyTree(rect: NSRect) {
+        guard let renderer else { return }
+        let factionColor = Renderer.nsColor(renderer.playerFactionProfile.banner)
+        GUIAtlas.drawSectionTitle("Albero tecnologico", in: NSRect(x: rect.minX, y: rect.minY, width: rect.width, height: 16), accent: factionColor)
+        for technology in 0..<Renderer.technologies.count {
+            let definition = Renderer.technologies[technology]
+            for prerequisite in definition.prerequisites {
+                let from = technologyCardRect(prerequisite, in: rect)
+                let to = technologyCardRect(technology, in: rect)
+                let path = NSBezierPath()
+                path.move(to: NSPoint(x: from.midX, y: from.maxY))
+                path.line(to: NSPoint(x: to.midX, y: to.minY))
+                (renderer.technologyIsResearched(prerequisite) ? GUIAtlas.gold : GUIAtlas.bronze)
+                    .withAlphaComponent(0.72).setStroke()
+                path.lineWidth = 2
+                path.stroke()
+            }
+        }
+        for technology in 0..<Renderer.technologies.count {
+            drawTechnologyCard(technology, rect: technologyCardRect(technology, in: rect))
+        }
+    }
+    func drawTechnologyCard(_ technology: Int, rect: NSRect) {
+        guard let renderer else { return }
+        let definition = Renderer.technologies[technology]
+        let researched = renderer.technologyIsResearched(technology)
+        let active = renderer.activeTechnology == technology
+        let enabled = renderer.technologyCanResearch(technology) || researched || active
+        GUIAtlas.drawCleanSlot(rect, active: researched || active, enabled: enabled)
+        let imageSize = min(64, rect.height - 10)
+        let imageRect = NSRect(x: rect.minX + 5, y: rect.minY + 5, width: imageSize, height: imageSize)
+        GUIAtlas.drawTechnologyCard(technology, in: imageRect, alpha: enabled ? 1 : 0.35)
+        let textX = imageRect.maxX + 7
+        definition.name.draw(
+            in: NSRect(x: textX, y: rect.minY + 6, width: rect.maxX - textX - 5, height: 15),
+            withAttributes: textStyle(.white.withAlphaComponent(enabled ? 1 : 0.48), 10, .bold)
+        )
+        definition.summary.draw(
+            in: NSRect(x: textX, y: rect.minY + 21, width: rect.maxX - textX - 5, height: 25),
+            withAttributes: textStyle(NSColor(white: 0.72, alpha: enabled ? 1 : 0.42), 7.5, .regular)
+        )
+        drawCostIcons(definition.cost, in: NSRect(x: textX, y: rect.maxY - 27, width: rect.maxX - textX - 5, height: 12), alpha: enabled ? 1 : 0.38)
+        let status = renderer.technologyStatus(technology)
+        let statusColor: NSColor = researched ? .systemGreen : (active ? .systemYellow : NSColor(white: 0.7, alpha: 1))
+        status.draw(
+            in: NSRect(x: textX, y: rect.maxY - 15, width: rect.maxX - textX - 5, height: 12),
+            withAttributes: textStyle(statusColor.withAlphaComponent(enabled ? 1 : 0.48), 8, .semibold)
+        )
+    }
     func drawEjectButton(rect: NSRect, enabled: Bool) {
         drawButton("Esci", rect: rect, enabled: enabled)
     }
@@ -440,6 +521,16 @@ final class UnitSummaryView: NSView {
             if upgradeButtonRect(in: info).contains(point) {
                 renderer?.upgradeSelectedBuilding()
                 needsDisplay = true
+                return
+            }
+            if renderer?.selectedSchoolIndex() != nil {
+                let area = technologyAreaRect()
+                for technology in 0..<Renderer.technologies.count
+                where technologyCardRect(technology, in: area).contains(point) {
+                    renderer?.researchTechnology(technology)
+                    needsDisplay = true
+                    return
+                }
                 return
             }
             if cancelQueueButtonRect(in: queuePanelRect()).contains(point) {
@@ -486,9 +577,7 @@ final class UnitSummaryView: NSView {
 final class MiniMapView: NSView {
     weak var renderer: Renderer?
     override var isFlipped: Bool { true }
-    override func hitTest(_ point: NSPoint) -> NSView? {
-        bounds.contains(point) ? self : nil
-    }
+    override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
     override func mouseDown(with event: NSEvent) {
         handleClick(at: convert(event.locationInWindow, from: nil))
     }
@@ -497,15 +586,23 @@ final class MiniMapView: NSView {
     }
 
     func handleClick(at point: NSPoint) {
+        guard let renderer else { return }
         let (wx, wz) = MiniMapView.minimapToWorld(point: point, bounds: bounds)
-        renderer?.cameraCenter = SIMD3<Float>(wx, 0, wz)
-        renderer?.cameraChangedThisFrame = true
+        renderer.edgePanDirection = .zero
+        renderer.cameraCenter = SIMD3<Float>(wx, 0, wz)
+        renderer.clampCameraToTerrain()
+        renderer.cameraChangedThisFrame = true
+        renderer.minimapTextureDirty = true
     }
 
     static func minimapToWorld(point: NSPoint, bounds: NSRect) -> (Float, Float) {
         guard bounds.width > 0, bounds.height > 0 else { return (0, 0) }
-        let wx = -Renderer.terrainHalf + Float(point.x / bounds.width) * Renderer.terrainHalf * 2
-        let wz = Renderer.terrainHalf - Float(point.y / bounds.height) * Renderer.terrainHalf * 2
+        let insetRatio = CGFloat(Renderer.minimapInset) / CGFloat(Renderer.minimapTextureSize)
+        let mapBounds = bounds.insetBy(dx: bounds.width * insetRatio, dy: bounds.height * insetRatio)
+        let nx = min(1, max(0, (point.x - mapBounds.minX) / mapBounds.width))
+        let ny = min(1, max(0, (point.y - mapBounds.minY) / mapBounds.height))
+        let wx = -Renderer.terrainHalf + Float(nx) * Renderer.terrainHalf * 2
+        let wz = Renderer.terrainHalf - Float(ny) * Renderer.terrainHalf * 2
         return (wx, wz)
     }
 
@@ -710,55 +807,187 @@ final class ResourceBarView: NSView {
 }
 final class DiplomacyPanelView: NSView {
     weak var renderer: Renderer?
+    var selectedFaction = Renderer.firstEnemyFaction
+    var offerKind = Renderer.food
+    var requestKind = Renderer.wood
+    var offerAmount = 50
+    var requestAmount = 40
+    var message = "Scegli un interlocutore e prepara i termini dell'accordo."
     override var isFlipped: Bool { true }
     override func hitTest(_ point: NSPoint) -> NSView? { return self }
+    override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
 
     override func draw(_ dirtyRect: NSRect) {
         guard let renderer else { return }
         let factionColor = Renderer.nsColor(renderer.playerFactionProfile.banner)
         GUIAtlas.drawCleanPanel(bounds, alpha: 0.98, accent: factionColor)
+        GUIAtlas.drawSectionTitle("Consiglio diplomatico", in: NSRect(x: 16, y: 14, width: bounds.width - 32, height: 16), accent: factionColor)
+        "T · CHIUDI".draw(at: NSPoint(x: bounds.width - 82, y: 13), withAttributes: captionStyle(GUIAtlas.bronze))
+        drawMarketSeal(renderer)
+        drawFactionList(renderer)
+        drawAudience(renderer)
+        drawTradeLedger(renderer)
+        drawMessage()
+    }
 
-        GUIAtlas.drawSectionTitle("Diplomazia", in: NSRect(x: 14, y: 13, width: bounds.width - 28, height: 16), accent: factionColor)
-
-        var y: CGFloat = 44
-        let enemyFactions = renderer.activeEnemyFactions()
-        for (index, faction) in enemyFactions.enumerated() {
-            guard index < 3 else { break }
-            let profile = renderer.factionProfile(for: faction)
-            let relation = renderer.relation(between: Renderer.playerFaction, faction)
-
-            let rowRect = NSRect(x: 10, y: y - 4, width: bounds.width - 20, height: 26)
-            NSColor.white.withAlphaComponent(index.isMultiple(of: 2) ? 0.035 : 0.018).setFill()
-            NSBezierPath(roundedRect: rowRect, xRadius: 5, yRadius: 5).fill()
-            Renderer.nsColor(profile.banner).setFill()
-            NSBezierPath(ovalIn: NSRect(x: 15, y: y + 3, width: 13, height: 13)).fill()
-            GUIAtlas.bronze.withAlphaComponent(0.72).setStroke()
-            NSBezierPath(ovalIn: NSRect(x: 15, y: y + 3, width: 13, height: 13)).stroke()
-            "\(profile.name)".draw(at: NSPoint(x: 32, y: y), withAttributes: rowStyle())
-
-            let relLabel = relation == .allied ? "Alleato" : (relation == .hostile ? "Ostile" : "Neutrale")
-            let relColor: NSColor = relation == .allied ? .systemGreen : (relation == .hostile ? .systemRed : .systemGray)
-            relColor.withAlphaComponent(0.9).setFill()
-            relLabel.draw(at: NSPoint(x: bounds.width - 80, y: y), withAttributes: statusStyle(relColor))
-            y += 28
-        }
-
-        let separatorY = y + 8
-        GUIAtlas.bronze.withAlphaComponent(0.46).setStroke()
-        NSBezierPath.strokeLine(from: NSPoint(x: 14, y: separatorY), to: NSPoint(x: bounds.width - 14, y: separatorY))
-
-        "Commercio rapido".draw(at: NSPoint(x: 14, y: separatorY + 12), withAttributes: subtitleStyle())
-        y = separatorY + 38
-        for (_, faction) in enemyFactions.prefix(2).enumerated() {
-            let profile = renderer.factionProfile(for: faction)
-            let stock = renderer.factionResourceStock.indices.contains(faction) ? renderer.factionResourceStock[faction] : []
-            var parts: [String] = []
-            for k in 0..<Renderer.resourceTypeCount {
-                if k < stock.count { parts.append("\(Renderer.resourceNames[k].capitalized) \(stock[k])") }
+    override func mouseDown(with event: NSEvent) {
+        guard let renderer else { return }
+        let point = convert(event.locationInWindow, from: nil)
+        for (row, faction) in renderer.activeEnemyFactions().prefix(3).enumerated() {
+            if factionCardRect(row).contains(point) {
+                selectedFaction = faction
+                message = "Udienza aperta con \(renderer.factionProfile(for: faction).name)."
+                needsDisplay = true
+                return
             }
-            "\(profile.name): \(parts.joined(separator: "  "))".draw(at: NSPoint(x: 14, y: y), withAttributes: smallRowStyle())
-            y += 20
         }
+        for status in DiplomaticStatus.allCases where relationButtonRect(status).contains(point) {
+            renderer.setPlayerRelation(with: selectedFaction, to: status)
+            message = "Rapporto con \(renderer.factionProfile(for: selectedFaction).name): \(status.label)."
+            needsDisplay = true
+            return
+        }
+        for kind in 0..<Renderer.resourceTypeCount {
+            if offerResourceRect(kind).contains(point) {
+                offerKind = kind
+                if requestKind == kind { requestKind = (kind + 1) % Renderer.resourceTypeCount }
+                needsDisplay = true
+                return
+            }
+            if requestResourceRect(kind).contains(point) {
+                requestKind = kind
+                if offerKind == kind { offerKind = (kind + 1) % Renderer.resourceTypeCount }
+                needsDisplay = true
+                return
+            }
+        }
+        if offerMinusRect().contains(point) { offerAmount = max(25, offerAmount - 25); clampRequest(renderer); needsDisplay = true; return }
+        if offerPlusRect().contains(point) { offerAmount = min(500, offerAmount + 25); needsDisplay = true; return }
+        if requestMinusRect().contains(point) { requestAmount = max(10, requestAmount - 10); needsDisplay = true; return }
+        if requestPlusRect().contains(point) { requestAmount = min(renderer.tradeReceiveLimit(for: offerAmount), requestAmount + 10); needsDisplay = true; return }
+        if executeTradeRect().contains(point) {
+            message = renderer.tradeOffer(
+                with: selectedFaction, sendKind: offerKind, sendAmount: offerAmount,
+                receiveKind: requestKind, receiveAmount: requestAmount
+            )
+            needsDisplay = true
+        }
+    }
+
+    func drawMarketSeal(_ renderer: Renderer) {
+        let available = renderer.hasCompletedMarket()
+        let rect = NSRect(x: 16, y: 39, width: 188, height: 44)
+        GUIAtlas.drawCleanSlot(rect, active: available, enabled: true)
+        GUIAtlas.drawBuildingIcon(Renderer.marketKind, in: NSRect(x: rect.minX + 4, y: rect.minY + 4, width: 36, height: 36), alpha: available ? 1 : 0.36)
+        "RETE COMMERCIALE".draw(at: NSPoint(x: rect.minX + 47, y: rect.minY + 7), withAttributes: captionStyle(available ? GUIAtlas.gold : .systemRed))
+        (available ? "Mercato operativo" : "Mercato richiesto").draw(at: NSPoint(x: rect.minX + 47, y: rect.minY + 21), withAttributes: smallRowStyle())
+    }
+
+    func drawFactionList(_ renderer: Renderer) {
+        GUIAtlas.drawSectionTitle("Potenze", in: NSRect(x: 16, y: 94, width: 188, height: 16), accent: GUIAtlas.bronze)
+        for (row, faction) in renderer.activeEnemyFactions().prefix(3).enumerated() {
+            let rect = factionCardRect(row)
+            let selected = faction == selectedFaction
+            GUIAtlas.drawCleanSlot(rect, active: selected, enabled: true)
+            GUIAtlas.drawDiplomacyEnvoy(faction, in: NSRect(x: rect.minX + 5, y: rect.minY + 5, width: 68, height: 68), alpha: selected ? 1 : 0.78)
+            let profile = renderer.factionProfile(for: faction)
+            profile.name.draw(at: NSPoint(x: rect.minX + 80, y: rect.minY + 10), withAttributes: rowStyle())
+            profile.subtitle.draw(in: NSRect(x: rect.minX + 80, y: rect.minY + 29, width: rect.width - 88, height: 28), withAttributes: smallRowStyle())
+            let relation = renderer.relation(between: Renderer.playerFaction, faction)
+            relation.label.uppercased().draw(at: NSPoint(x: rect.minX + 80, y: rect.minY + 58), withAttributes: captionStyle(relationColor(relation)))
+        }
+    }
+
+    func drawAudience(_ renderer: Renderer) {
+        let rect = NSRect(x: 218, y: 39, width: bounds.width - 234, height: 144)
+        GUIAtlas.drawCleanSlot(rect, active: false, enabled: true)
+        GUIAtlas.drawDiplomacyEnvoy(selectedFaction, in: NSRect(x: rect.minX + 8, y: rect.minY + 8, width: 128, height: 128))
+        let profile = renderer.factionProfile(for: selectedFaction)
+        profile.name.draw(at: NSPoint(x: rect.minX + 150, y: rect.minY + 12), withAttributes: titleStyle())
+        profile.subtitle.draw(at: NSPoint(x: rect.minX + 150, y: rect.minY + 35), withAttributes: subtitleStyle())
+        profile.summary.draw(in: NSRect(x: rect.minX + 150, y: rect.minY + 58, width: rect.width - 162, height: 40), withAttributes: smallRowStyle())
+        let relation = renderer.relation(between: Renderer.playerFaction, selectedFaction)
+        for status in DiplomaticStatus.allCases {
+            drawRelationButton(status, active: relation == status)
+        }
+    }
+
+    func drawTradeLedger(_ renderer: Renderer) {
+        let rect = NSRect(x: 218, y: 195, width: bounds.width - 234, height: 274)
+        GUIAtlas.drawCleanSlot(rect, active: false, enabled: true)
+        GUIAtlas.drawSectionTitle("Trattativa commerciale", in: NSRect(x: rect.minX + 12, y: rect.minY + 12, width: rect.width - 24, height: 16), accent: GUIAtlas.gold)
+        "LA TUA OFFERTA".draw(at: NSPoint(x: rect.minX + 14, y: rect.minY + 39), withAttributes: captionStyle(GUIAtlas.gold))
+        "LA TUA RICHIESTA".draw(at: NSPoint(x: rect.minX + 284, y: rect.minY + 39), withAttributes: captionStyle(GUIAtlas.gold))
+        for kind in 0..<Renderer.resourceTypeCount {
+            drawResourceChoice(kind, rect: offerResourceRect(kind), selected: offerKind == kind, amount: renderer.resourceStock[kind])
+            renderer.ensureFaction(selectedFaction)
+            drawResourceChoice(kind, rect: requestResourceRect(kind), selected: requestKind == kind, amount: renderer.factionResourceStock[selectedFaction][kind])
+        }
+        drawAmountControl(amount: offerAmount, minus: offerMinusRect(), plus: offerPlusRect(), label: "CEDI")
+        drawAmountControl(amount: requestAmount, minus: requestMinusRect(), plus: requestPlusRect(), label: "RICEVI")
+
+        let maximum = renderer.tradeReceiveLimit(for: offerAmount)
+        "Valore massimo accettabile: \(maximum)".draw(at: NSPoint(x: rect.minX + 284, y: rect.minY + 184), withAttributes: smallRowStyle())
+        let enabled = renderer.hasCompletedMarket()
+            && renderer.relation(between: Renderer.playerFaction, selectedFaction).canTrade
+            && offerKind != requestKind && requestAmount <= maximum
+        GUIAtlas.drawCleanButton(executeTradeRect(), active: enabled, enabled: enabled)
+        (enabled ? "PROPONI ACCORDO" : "ACCORDO BLOCCATO").draw(in: executeTradeRect().insetBy(dx: 8, dy: 10), withAttributes: centeredButtonStyle(enabled: enabled))
+    }
+
+    func drawResourceChoice(_ kind: Int, rect: NSRect, selected: Bool, amount: Int) {
+        GUIAtlas.drawCleanButton(rect, active: selected, enabled: true)
+        GUIAtlas.drawResourceIcon(kind, in: NSRect(x: rect.midX - 17, y: rect.minY + 4, width: 34, height: 34))
+        "\(amount)".draw(in: NSRect(x: rect.minX + 2, y: rect.minY + 39, width: rect.width - 4, height: 16), withAttributes: centeredSmallStyle())
+    }
+
+    func drawAmountControl(amount: Int, minus: NSRect, plus: NSRect, label: String) {
+        GUIAtlas.drawCleanButton(minus, active: false, enabled: true)
+        GUIAtlas.drawCleanButton(plus, active: false, enabled: true)
+        "−".draw(in: minus.insetBy(dx: 3, dy: 5), withAttributes: centeredButtonStyle(enabled: true))
+        "+".draw(in: plus.insetBy(dx: 3, dy: 5), withAttributes: centeredButtonStyle(enabled: true))
+        label.draw(at: NSPoint(x: minus.maxX + 10, y: minus.minY - 2), withAttributes: captionStyle(GUIAtlas.bronze))
+        "\(amount)".draw(in: NSRect(x: minus.maxX + 8, y: minus.minY + 10, width: plus.minX - minus.maxX - 16, height: 22), withAttributes: centeredValueStyle())
+    }
+
+    func drawMessage() {
+        let rect = NSRect(x: 218, y: 481, width: bounds.width - 234, height: bounds.height - 497)
+        GUIAtlas.bronze.withAlphaComponent(0.42).setStroke()
+        NSBezierPath.strokeLine(from: NSPoint(x: rect.minX, y: rect.minY - 6), to: NSPoint(x: rect.maxX, y: rect.minY - 6))
+        message.draw(in: rect, withAttributes: messageStyle())
+    }
+
+    func clampRequest(_ renderer: Renderer) {
+        requestAmount = min(requestAmount, max(10, renderer.tradeReceiveLimit(for: offerAmount)))
+    }
+
+    func factionCardRect(_ row: Int) -> NSRect {
+        NSRect(x: 16, y: 116 + CGFloat(row) * 91, width: 188, height: 82)
+    }
+    func relationButtonRect(_ status: DiplomaticStatus) -> NSRect {
+        let index = DiplomaticStatus.allCases.firstIndex(of: status) ?? 0
+        return NSRect(x: 368 + CGFloat(index) * 112, y: 142, width: 104, height: 30)
+    }
+    func offerResourceRect(_ kind: Int) -> NSRect {
+        NSRect(x: 232 + CGFloat(kind) * 58, y: 252, width: 52, height: 58)
+    }
+    func requestResourceRect(_ kind: Int) -> NSRect {
+        NSRect(x: 502 + CGFloat(kind) * 58, y: 252, width: 52, height: 58)
+    }
+    func offerMinusRect() -> NSRect { NSRect(x: 232, y: 330, width: 38, height: 34) }
+    func offerPlusRect() -> NSRect { NSRect(x: 426, y: 330, width: 38, height: 34) }
+    func requestMinusRect() -> NSRect { NSRect(x: 502, y: 330, width: 38, height: 34) }
+    func requestPlusRect() -> NSRect { NSRect(x: 696, y: 330, width: 38, height: 34) }
+    func executeTradeRect() -> NSRect { NSRect(x: 232, y: 408, width: bounds.width - 264, height: 42) }
+
+    func drawRelationButton(_ status: DiplomaticStatus, active: Bool) {
+        let rect = relationButtonRect(status)
+        GUIAtlas.drawCleanButton(rect, active: active, enabled: true)
+        status.label.draw(in: rect.insetBy(dx: 4, dy: 6), withAttributes: centeredButtonStyle(enabled: true))
+    }
+
+    func relationColor(_ status: DiplomaticStatus) -> NSColor {
+        status == .allied ? .systemGreen : (status == .hostile ? .systemRed : .systemGray)
     }
 
     func titleStyle() -> [NSAttributedString.Key: Any] {
@@ -775,6 +1004,29 @@ final class DiplomacyPanelView: NSView {
     }
     func statusStyle(_ color: NSColor) -> [NSAttributedString.Key: Any] {
         [.font: NSFont.systemFont(ofSize: 11, weight: .bold), .foregroundColor: color]
+    }
+    func captionStyle(_ color: NSColor) -> [NSAttributedString.Key: Any] {
+        [.font: NSFont.systemFont(ofSize: 9, weight: .bold), .foregroundColor: color, .kern: 0.9]
+    }
+    func centeredSmallStyle() -> [NSAttributedString.Key: Any] {
+        let paragraph = NSMutableParagraphStyle(); paragraph.alignment = .center
+        return [.font: NSFont.monospacedDigitSystemFont(ofSize: 9, weight: .semibold), .foregroundColor: NSColor.white, .paragraphStyle: paragraph]
+    }
+    func centeredValueStyle() -> [NSAttributedString.Key: Any] {
+        let paragraph = NSMutableParagraphStyle(); paragraph.alignment = .center
+        return [.font: NSFont.monospacedDigitSystemFont(ofSize: 18, weight: .bold), .foregroundColor: GUIAtlas.gold, .paragraphStyle: paragraph]
+    }
+    func messageStyle() -> [NSAttributedString.Key: Any] {
+        [.font: NSFont.systemFont(ofSize: 11, weight: .medium), .foregroundColor: NSColor(white: 0.84, alpha: 1)]
+    }
+    func centeredButtonStyle(enabled: Bool) -> [NSAttributedString.Key: Any] {
+        let paragraph = NSMutableParagraphStyle()
+        paragraph.alignment = .center
+        return [
+            .font: NSFont.systemFont(ofSize: 10, weight: .semibold),
+            .foregroundColor: NSColor.white.withAlphaComponent(enabled ? 1 : 0.35),
+            .paragraphStyle: paragraph
+        ]
     }
 }
 final class CheatConsoleView: NSView, NSTextFieldDelegate {
@@ -825,6 +1077,7 @@ final class GameView: MTKView {
     var dragStart: NSPoint?
     var dragToggle = false
     var wallDragActive = false
+    var minimapDragActive = false
     var selectionBox: NSView?
     var trackingArea: NSTrackingArea?
     var cheatConsole: CheatConsoleView?
@@ -890,6 +1143,12 @@ final class GameView: MTKView {
     }
     override func mouseMoved(with event: NSEvent) {
         let point = convert(event.locationInWindow, from: nil)
+        if let minimap = renderer?.minimap, minimap.frame.contains(point) {
+            renderer?.edgePanDirection = .zero
+            renderer?.clearBuildPreview()
+            NSCursor.arrow.set()
+            return
+        }
         updateEdgePan(at: point)
         renderer?.updateBuildPreview(at: point, in: bounds.size)
         updateCursor(at: point)
@@ -936,6 +1195,11 @@ final class GameView: MTKView {
     }
     override func mouseDown(with event: NSEvent) {
         let point = convert(event.locationInWindow, from: nil)
+        if handleMinimapInput(at: point) {
+            minimapDragActive = true
+            dragStart = nil
+            return
+        }
         if renderer?.mapEditorEnabled == true {
             renderer?.paintMap(at: point, in: bounds.size)
             return
@@ -953,6 +1217,10 @@ final class GameView: MTKView {
         selectionBox?.removeFromSuperview(); selectionBox = nil
     }
     override func mouseDragged(with event: NSEvent) {
+        if minimapDragActive {
+            _ = handleMinimapInput(at: convert(event.locationInWindow, from: nil))
+            return
+        }
         if renderer?.mapEditorEnabled == true {
             renderer?.paintMap(at: convert(event.locationInWindow, from: nil), in: bounds.size)
             return
@@ -976,6 +1244,11 @@ final class GameView: MTKView {
         selectionBox?.frame = rect
     }
     override func mouseUp(with event: NSEvent) {
+        if minimapDragActive {
+            minimapDragActive = false
+            _ = handleMinimapInput(at: convert(event.locationInWindow, from: nil))
+            return
+        }
         if renderer?.mapEditorEnabled == true {
             wallDragActive = false
             dragStart = nil
@@ -993,6 +1266,11 @@ final class GameView: MTKView {
         let rect = dragRect(start, point)
         selectionBox?.removeFromSuperview(); selectionBox = nil; dragStart = nil
         max(rect.width, rect.height) > 6 ? renderer?.selectUnits(in: rect, size: bounds.size, additive: dragToggle) : renderer?.click(at: point, in: bounds.size, toggle: dragToggle)
+    }
+    func handleMinimapInput(at point: NSPoint) -> Bool {
+        guard let minimap = renderer?.minimap, minimap.frame.contains(point) else { return false }
+        minimap.handleClick(at: minimap.convert(point, from: self))
+        return true
     }
     func dragRect(_ a: NSPoint, _ b: NSPoint) -> NSRect {
         NSRect(x: min(a.x, b.x), y: min(a.y, b.y), width: abs(a.x - b.x), height: abs(a.y - b.y))
@@ -1043,8 +1321,8 @@ final class GameView: MTKView {
         NSLayoutConstraint.activate([
             panel.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -14),
             panel.topAnchor.constraint(equalTo: topAnchor, constant: 76),
-            panel.widthAnchor.constraint(equalToConstant: 290),
-            panel.heightAnchor.constraint(equalToConstant: 230)
+            panel.widthAnchor.constraint(equalToConstant: 760),
+            panel.heightAnchor.constraint(equalToConstant: 540)
         ])
         diplomacyPanel = panel
     }

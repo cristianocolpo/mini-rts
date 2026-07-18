@@ -74,7 +74,7 @@ func printUsage() {
     print("  MiniRTSWindows --join HOST [--port 7777]")
     print("Mouse: click/riquadro selezione · RMB ordine · Shift+RMB attacco-movimento")
     print("A/P: attacco-movimento/pattuglia · S/H: stop/mantieni · frecce/Q/R/rotella: camera")
-    print("F1-F11: costruisci (palizzata/mura: due punti) · 1-4: produci · U/C/E: edificio")
+    print("F1-F12: costruisci · T: diplomazia/scambi · 1-4: produci · U/C/E: edificio")
     print("ESC: torna al menu; con avvio CLI diretto esce")
 }
 
@@ -85,6 +85,7 @@ func waitForMenu(
 ) -> MenuOutcome {
     mrts_frontend_set_scene(frontend, nil, 0, nil, 0, nil, 0)
     mrts_frontend_set_hud(frontend, nil)
+    mrts_frontend_set_diplomacy(frontend, nil)
     mrts_frontend_set_screen(frontend, Int32(MRTS_SCREEN_MENU.rawValue))
     setFrontendTitle(
         frontend,

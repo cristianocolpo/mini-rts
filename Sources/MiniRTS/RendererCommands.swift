@@ -416,19 +416,78 @@ extension Renderer {
         unitSummary?.needsDisplay = true
         resourceBar?.needsDisplay = true
     }
+    func selectedSchoolIndex() -> Int? {
+        guard let index = selectedBuildingIndex(), buildingIsComplete(index),
+              buildings[index].kind == Renderer.schoolKind else { return nil }
+        return index
+    }
+    func technologyIsResearched(_ technology: Int) -> Bool {
+        researchedTechnologies.contains(technology)
+    }
+    func technologyCanResearch(_ technology: Int) -> Bool {
+        guard Renderer.technologies.indices.contains(technology), selectedSchoolIndex() != nil,
+              activeTechnology < 0, !technologyIsResearched(technology) else { return false }
+        let definition = Renderer.technologies[technology]
+        guard definition.prerequisites.allSatisfy(technologyIsResearched) else { return false }
+        return canPayCost(definition.cost)
+    }
+    func technologyStatus(_ technology: Int) -> String {
+        guard Renderer.technologies.indices.contains(technology) else { return "" }
+        let definition = Renderer.technologies[technology]
+        if technologyIsResearched(technology) { return "Completata" }
+        if activeTechnology == technology {
+            return String(format: "Ricerca %.0fs", max(0, technologyResearchRemaining))
+        }
+        if activeTechnology >= 0 { return "Scuola occupata" }
+        let missingPrerequisites = definition.prerequisites.filter { !technologyIsResearched($0) }
+        if !missingPrerequisites.isEmpty {
+            let names = missingPrerequisites.map { Renderer.technologies[$0].name }.joined(separator: ", ")
+            return "Richiede \(names)"
+        }
+        let missing = missingCostText(definition.cost)
+        return missing.isEmpty ? "Disponibile" : missing.capitalized
+    }
+    func researchTechnology(_ technology: Int) {
+        guard technologyCanResearch(technology), let school = selectedSchoolIndex() else { return }
+        if usesSharedGameplay {
+            submitGameplayCommand(MultiplayerCommand(kind: "technology", building: school, command: technology))
+            return
+        }
+        let definition = Renderer.technologies[technology]
+        payCost(definition.cost)
+        activeTechnology = technology
+        technologyResearchRemaining = definition.researchSeconds
+        unitSummary?.needsDisplay = true
+    }
+    func updateTechnologyResearch(dt: Float) -> Bool {
+        guard activeTechnology >= 0 else { return false }
+        let speed: Float = technologyIsResearched(Renderer.technologyAntikythera) ? 1.25 : 1
+        technologyResearchRemaining = max(0, technologyResearchRemaining - dt * speed)
+        unitSummary?.needsDisplay = true
+        guard technologyResearchRemaining == 0 else { return false }
+        researchedTechnologies.insert(activeTechnology)
+        activeTechnology = -1
+        unitSummary?.needsDisplay = true
+        return true
+    }
     func friendlyDamage(kind: Int) -> Float {
         let level = unitUpgradeLevels[Renderer.clampedUnitKind(kind)]
-        return Renderer.friendlyDamage * (1 + Float(level - 1) * 0.25)
+        var damage = Renderer.friendlyDamage * (1 + Float(level - 1) * 0.25)
+        if kind == 2, technologyIsResearched(Renderer.technologyChordTables) { damage *= 1.15 }
+        if kind == 2, technologyIsResearched(Renderer.technologyCalibratedArtillery) { damage *= 1.25 }
+        return damage
     }
     func workerCapacity(for unit: Int) -> Int {
         guard units.indices.contains(unit) else { return Renderer.workerCapacity }
         let level = unitUpgradeLevels[Renderer.clampedUnitKind(units[unit].kind)]
-        return Renderer.workerCapacity + (level - 1) * 4
+        let logistics = technologyIsResearched(Renderer.technologyAmphoraStamps) ? 6 : 0
+        return Renderer.workerCapacity + (level - 1) * 4 + logistics
     }
     func harvestSeconds(for unit: Int) -> Float {
         guard units.indices.contains(unit) else { return Renderer.harvestSeconds }
         let level = unitUpgradeLevels[Renderer.clampedUnitKind(units[unit].kind)]
-        return max(0.35, Renderer.harvestSeconds - Float(level - 1) * 0.12)
+        let seconds = max(0.35, Renderer.harvestSeconds - Float(level - 1) * 0.12)
+        return technologyIsResearched(Renderer.technologyCrateuasHerbal) ? seconds * 0.85 : seconds
     }
     func buildingCostText(_ kind: Int) -> String {
         costText(Renderer.buildingCost[kind])
@@ -708,7 +767,7 @@ extension Renderer {
         return hitUnit(origin: ray.origin, direction: ray.direction, enemy: true) != nil
     }
     func selectedBuildingIndex() -> Int? {
-        buildings.firstIndex { !$0.enemy && $0.selected }
+        buildings.firstIndex { $0.faction == Renderer.playerFaction && $0.selected }
     }
     func buildingIsComplete(_ index: Int) -> Bool {
         buildings.indices.contains(index) && buildings[index].health > 0 && buildings[index].constructionProgress >= 1
@@ -927,7 +986,8 @@ extension Renderer {
         return Renderer.buildingHitPoints[kind] * (1 + Float(max(0, buildings[index].level - 1)) * 0.25)
     }
     func unitBuildTime(_ unitKind: Int, in buildingIndex: Int) -> Float {
-        let speed = 1 + Float(max(0, buildings[buildingIndex].level - 1)) * 0.15
+        var speed = 1 + Float(max(0, buildings[buildingIndex].level - 1)) * 0.15
+        if technologyIsResearched(Renderer.technologyPrecisionGears) { speed *= 1.15 }
         return Renderer.unitBuildTime[unitKind] / speed
     }
     func updateBuildingIncome(dt: Float) -> Bool {
@@ -941,13 +1001,23 @@ extension Renderer {
             let workers = units.reduce(0) { count, unit in
                 count + (unit.faction == Renderer.playerFaction && unit.health > 0 && unit.garrisonedIn < 0 && unit.workBuilding == index && unit.goal < 0 && unit.path.isEmpty ? 1 : 0)
             }
-            if building.kind == Renderer.fieldKind { income[Renderer.food] += workers * 2 * level }
-            if building.kind == Renderer.livestockKind { income[Renderer.food] += workers * 3 * level }
+            let watermillMultiplier: Float = technologyIsResearched(Renderer.technologyWatermill) ? 1.2 : 1
+            if building.kind == Renderer.fieldKind {
+                income[Renderer.food] += Int(ceil(Float(workers * 2 * level) * watermillMultiplier))
+            }
+            if building.kind == Renderer.livestockKind {
+                income[Renderer.food] += Int(ceil(Float(workers * 3 * level) * watermillMultiplier))
+            }
             if building.kind == Renderer.mineKind { income[Renderer.gold] += 2 * level }
             if building.kind == Renderer.portKind {
-                income[Renderer.food] += level
-                income[Renderer.gold] += level
+                let portIncome = technologyIsResearched(Renderer.technologyPortWarehouses)
+                    ? Int(ceil(Float(level) * 1.5)) : level
+                income[Renderer.food] += portIncome
+                income[Renderer.gold] += portIncome
             }
+        }
+        if technologyIsResearched(Renderer.technologyAntikythera) {
+            income = income.map { $0 > 0 ? Int(ceil(Float($0) * 1.1)) : 0 }
         }
         guard income.contains(where: { $0 > 0 }) else { return false }
         for kind in 0..<Renderer.resourceTypeCount { resourceStock[kind] += income[kind] }
@@ -958,7 +1028,8 @@ extension Renderer {
         for i in buildings.indices { buildings[i].selected = false }
     }
     func selectBuilding(_ index: Int) {
-        guard buildings.indices.contains(index), !buildings[index].enemy, buildings[index].health > 0 else { return }
+        guard buildings.indices.contains(index), buildings[index].faction == Renderer.playerFaction,
+              buildings[index].health > 0 else { return }
         pendingCommand = -1
         clearBuildPreview()
         for i in units.indices { units[i].selected = false }
@@ -1199,7 +1270,7 @@ extension Renderer {
         return false
     }
     func buildKind(for command: Int) -> Int? {
-        let kinds = [0, 1, 2, Renderer.fieldKind, Renderer.livestockKind, Renderer.palisadeKind, Renderer.wallKind, Renderer.mineKind, Renderer.depotKind, Renderer.portKind, Renderer.schoolKind]
+        let kinds = [0, 1, 2, Renderer.fieldKind, Renderer.livestockKind, Renderer.palisadeKind, Renderer.wallKind, Renderer.mineKind, Renderer.depotKind, Renderer.portKind, Renderer.schoolKind, Renderer.marketKind]
         let index = command - Renderer.commandBuildBase
         return kinds.indices.contains(index) ? kinds[index] : nil
     }

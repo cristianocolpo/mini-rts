@@ -430,6 +430,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     var selectedDifficulty = AIDifficulty.medio
 
     func applicationDidFinishLaunching(_ notification: Notification) {
+        setApplicationIcon()
         makeMenu()
         music.start()
         window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 900, height: 900), styleMask: [.titled, .closable, .miniaturizable, .resizable], backing: .buffered, defer: false)
@@ -441,6 +442,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { true }
+
+    func setApplicationIcon() {
+        guard Bundle.main.bundleURL.pathExtension != "app" else { return }
+        let iconURL = GameAssets.bundle.url(forResource: "DiadochiRTS-AppIcon-macOS-v2", withExtension: "png") ??
+            GameAssets.bundle.url(forResource: "DiadochiRTS-AppIcon-macOS-v2", withExtension: "png", subdirectory: "Assets/Generated/AppIcon")
+        if let iconURL, let icon = NSImage(contentsOf: iconURL) {
+            NSApp.applicationIconImage = icon
+        }
+    }
 
     func showMainMenu() {
         renderer?.multiplayer?.stop()
@@ -613,7 +623,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     func addUnitSummary(_ overlay: NSView, to view: NSView) {
         overlay.translatesAutoresizingMaskIntoConstraints = false
         view.addSubview(overlay)
-        NSLayoutConstraint.activate([overlay.leadingAnchor.constraint(equalTo: view.leadingAnchor, constant: 14), overlay.trailingAnchor.constraint(equalTo: view.trailingAnchor, constant: -14), overlay.bottomAnchor.constraint(equalTo: view.bottomAnchor, constant: -14), overlay.heightAnchor.constraint(equalToConstant: 220)])
+        NSLayoutConstraint.activate([overlay.leadingAnchor.constraint(equalTo: view.leadingAnchor, constant: 14), overlay.trailingAnchor.constraint(equalTo: view.trailingAnchor, constant: -14), overlay.bottomAnchor.constraint(equalTo: view.bottomAnchor, constant: -14), overlay.heightAnchor.constraint(equalToConstant: 300)])
     }
 
     func addMinimap(_ overlay: NSView, to view: NSView) {
