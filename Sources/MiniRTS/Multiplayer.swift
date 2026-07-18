@@ -1,271 +1,26 @@
 import AppKit
-import Foundation
-import Network
+import MiniRTSCore
 import simd
 
-enum MultiplayerRole {
-    case host
-    case client
-}
-
-struct MultiplayerCommand: Codable {
-    var kind: String
-    var units: [Int]
-    var x: Float
-    var z: Float
-    var target: Int
-    var unitKind: Int
-    var building: Int
-    var command: Int
-
-    init(kind: String, units: [Int] = [], x: Float = 0, z: Float = 0, target: Int = -1, unitKind: Int = -1, building: Int = -1, command: Int = -1) {
-        self.kind = kind
-        self.units = units
-        self.x = x
-        self.z = z
-        self.target = target
-        self.unitKind = unitKind
-        self.building = building
-        self.command = command
-    }
-}
-
-struct MultiplayerUnitState: Codable {
-    var x: Float
-    var y: Float
-    var z: Float
-    var kind: Int
-    var health: Float
-    var enemy: Bool
-    var faction: Int
-    var goal: Int
-    var order: Int
-    var attackMove: Bool
-    var attackTarget: Int
-    var holdPosition: Bool
-    var patrolStart: Int
-    var patrolEnd: Int
-    var resourceTarget: Int
-    var carrying: Int
-    var carryingKind: Int
-    var returningResource: Bool
-    var garrisonedIn: Int
-    var garrisonTarget: Int
-}
-
-struct MultiplayerBuildingState: Codable {
-    var x: Float
-    var y: Float
-    var z: Float
-    var kind: Int
-    var level: Int
-    var health: Float
-    var enemy: Bool
-    var faction: Int
-    var garrison: [Int]
-    var productionQueue: [Int]
-    var productionTimer: Float
-}
-
-struct MultiplayerSnapshot: Codable {
-    var frame: Int
-    var units: [MultiplayerUnitState]
-    var buildings: [MultiplayerBuildingState]
-    var resourceAmounts: [Int]
-    var resourceStock: [Int]
-    var factionResourceStock: [[Int]]
-    var factionPopulationCaps: [Int]
-    var factionTeams: [Int]
-    var unitUpgradeLevels: [Int]
-    var populationCap: Int
-}
-
-struct MultiplayerEnvelope: Codable {
-    var command: MultiplayerCommand?
-    var snapshot: MultiplayerSnapshot?
-}
-
-final class MultiplayerSession {
-    static let defaultPort: UInt16 = 7777
-
-    let role: MultiplayerRole
-    private let queue = DispatchQueue(label: "MiniRTS.Multiplayer")
-    private let lock = NSLock()
-    private let encoder = JSONEncoder()
-    private let decoder = JSONDecoder()
-    private var listener: NWListener?
-    private var server: NWConnection?
-    private var clients: [NWConnection] = []
-    private var buffers: [ObjectIdentifier: Data] = [:]
-    private var pendingCommands: [MultiplayerCommand] = []
-    private var pendingSnapshots: [MultiplayerSnapshot] = []
-    private var status = "Online"
-
-    var statusText: String {
-        lock.lock()
-        defer { lock.unlock() }
-        return status
-    }
-
-    private init(role: MultiplayerRole) {
-        self.role = role
-    }
-
-    static func host(port: UInt16 = defaultPort) -> MultiplayerSession? {
-        guard let nwPort = NWEndpoint.Port(rawValue: port),
-              let listener = try? NWListener(using: .tcp, on: nwPort) else {
-            return nil
-        }
-        let session = MultiplayerSession(role: .host)
-        session.listener = listener
-        session.setStatus("Host online :\(port) - 0 client")
-        listener.newConnectionHandler = { [weak session] connection in
-            session?.addClient(connection, port: port)
-        }
-        listener.stateUpdateHandler = { [weak session] state in
-            if case .failed = state { session?.setStatus("Host errore rete") }
-        }
-        listener.start(queue: session.queue)
-        return session
-    }
-
-    static func client(host: String, port: UInt16 = defaultPort) -> MultiplayerSession? {
-        guard let nwPort = NWEndpoint.Port(rawValue: port) else { return nil }
-        let session = MultiplayerSession(role: .client)
-        let connection = NWConnection(host: NWEndpoint.Host(host), port: nwPort, using: .tcp)
-        session.server = connection
-        session.setStatus("Client: connessione...")
-        connection.stateUpdateHandler = { [weak session] state in
-            switch state {
-            case .ready:
-                session?.setStatus("Client connesso")
-            case .failed, .cancelled:
-                session?.setStatus("Client disconnesso")
-            default:
-                break
-            }
-        }
-        session.receive(on: connection)
-        connection.start(queue: session.queue)
-        return session
-    }
-
-    func stop() {
-        queue.async {
-            self.listener?.cancel()
-            self.server?.cancel()
-            for client in self.clients { client.cancel() }
-            self.clients.removeAll()
-        }
-        setStatus("Offline")
-    }
-
-    func drainCommands() -> [MultiplayerCommand] {
-        lock.lock()
-        defer { lock.unlock() }
-        let commands = pendingCommands
-        pendingCommands.removeAll()
-        return commands
-    }
-
-    func drainSnapshots() -> [MultiplayerSnapshot] {
-        lock.lock()
-        defer { lock.unlock() }
-        let snapshots = pendingSnapshots
-        pendingSnapshots.removeAll()
-        return snapshots
-    }
-
-    func sendCommand(_ command: MultiplayerCommand) {
-        guard role == .client else { return }
-        let envelope = MultiplayerEnvelope(command: command, snapshot: nil)
-        queue.async { [weak self] in
-            guard let self, let server = self.server else { return }
-            self.send(envelope, to: server)
-        }
-    }
-
-    func sendSnapshot(_ snapshot: MultiplayerSnapshot) {
-        guard role == .host else { return }
-        let envelope = MultiplayerEnvelope(command: nil, snapshot: snapshot)
-        queue.async { [weak self] in
-            guard let self else { return }
-            for client in self.clients {
-                self.send(envelope, to: client)
-            }
-        }
-    }
-
-    private func addClient(_ connection: NWConnection, port: UInt16) {
-        clients.append(connection)
-        setStatus("Host online :\(port) - \(clients.count) client")
-        connection.stateUpdateHandler = { [weak self, weak connection] state in
-            guard let self, let connection else { return }
-            if case .failed = state { self.removeClient(connection, port: port) }
-            if case .cancelled = state { self.removeClient(connection, port: port) }
-        }
-        receive(on: connection)
-        connection.start(queue: queue)
-    }
-
-    private func removeClient(_ connection: NWConnection, port: UInt16) {
-        clients.removeAll { $0 === connection }
-        buffers[ObjectIdentifier(connection)] = nil
-        setStatus("Host online :\(port) - \(clients.count) client")
-    }
-
-    private func receive(on connection: NWConnection) {
-        connection.receive(minimumIncompleteLength: 1, maximumLength: 1_000_000) { [weak self, weak connection] data, _, isComplete, error in
-            guard let self, let connection else { return }
-            if let data, !data.isEmpty {
-                self.read(data, from: connection)
-            }
-            if error == nil && !isComplete {
-                self.receive(on: connection)
-            }
-        }
-    }
-
-    private func read(_ data: Data, from connection: NWConnection) {
-        let key = ObjectIdentifier(connection)
-        var buffer = buffers[key] ?? Data()
-        buffer.append(data)
-        let newline = Data([10])
-        while let range = buffer.firstRange(of: newline) {
-            let frame = Data(buffer[..<range.lowerBound])
-            buffer.removeSubrange(..<range.upperBound)
-            decode(frame)
-        }
-        buffers[key] = buffer
-    }
-
-    private func decode(_ frame: Data) {
-        guard let envelope = try? decoder.decode(MultiplayerEnvelope.self, from: frame) else { return }
-        lock.lock()
-        if role == .host, let command = envelope.command {
-            pendingCommands.append(command)
-        }
-        if role == .client, let snapshot = envelope.snapshot {
-            pendingSnapshots.append(snapshot)
-        }
-        lock.unlock()
-    }
-
-    private func send(_ envelope: MultiplayerEnvelope, to connection: NWConnection) {
-        guard var data = try? encoder.encode(envelope) else { return }
-        data.append(10)
-        connection.send(content: data, completion: .contentProcessed { _ in })
-    }
-
-    private func setStatus(_ text: String) {
-        lock.lock()
-        status = text
-        lock.unlock()
-    }
-}
+typealias MultiplayerSession = MiniRTSCore.MultiplayerSession
+typealias MultiplayerRole = MiniRTSCore.MultiplayerRole
+typealias MultiplayerCommand = MiniRTSCore.MultiplayerCommand
+typealias MultiplayerUnitState = MiniRTSCore.MultiplayerUnitState
+typealias MultiplayerBuildingState = MiniRTSCore.MultiplayerBuildingState
+typealias MultiplayerResourceState = MiniRTSCore.MultiplayerResourceState
+typealias MultiplayerSnapshot = MiniRTSCore.MultiplayerSnapshot
 
 extension Renderer {
     var isNetworkClient: Bool { multiplayer?.role == .client }
+    var usesSharedGameplay: Bool { isNetworkClient || sharedSimulation != nil }
+
+    func submitGameplayCommand(_ command: MultiplayerCommand) {
+        if isNetworkClient {
+            multiplayer?.sendCommand(command)
+        } else {
+            sharedSimulation?.apply(command)
+        }
+    }
 
     func selectedNetworkUnits() -> [Int] {
         units.indices.filter { isFriendlyAlive($0) && units[$0].selected }
@@ -313,7 +68,11 @@ extension Renderer {
             return
         }
         if let resource = hitResource(origin: ray.origin, direction: ray.direction), !selectedWorkers().isEmpty {
-            multiplayer?.sendCommand(MultiplayerCommand(kind: "gather", units: selectedWorkers(), target: resource))
+            submitGameplayCommand(MultiplayerCommand(
+                kind: "gather",
+                units: selectedWorkers(),
+                target: resource
+            ))
             pendingCommand = -1
             clearBuildPreview()
             unitSummary?.needsDisplay = true
@@ -321,7 +80,17 @@ extension Renderer {
         }
         if let index = hitBuilding(origin: ray.origin, direction: ray.direction, enemy: false) {
             if hasSelectedUnits() {
-                multiplayer?.sendCommand(MultiplayerCommand(kind: "garrison", units: selectedNetworkUnits(), building: index))
+                let foodBuilding = buildings[index].kind == Renderer.fieldKind
+                    || buildings[index].kind == Renderer.livestockKind
+                let workers = selectedWorkers()
+                let command = foodBuilding && !workers.isEmpty
+                    ? MultiplayerCommand(kind: "assignFood", units: workers, building: index)
+                    : MultiplayerCommand(
+                        kind: "garrison",
+                        units: selectedNetworkUnits(),
+                        building: index
+                    )
+                submitGameplayCommand(command)
                 pendingCommand = -1
                 clearBuildPreview()
                 unitSummary?.needsDisplay = true
@@ -338,10 +107,19 @@ extension Renderer {
 
     func sendPendingGroundCommand(to target: SIMD3<Float>) {
         let command = pendingCommand
+        let placementIsValid = buildPreviewValid
         pendingCommand = -1
         clearBuildPreview()
         if let kind = buildKind(for: command) {
-            multiplayer?.sendCommand(MultiplayerCommand(kind: "build", units: selectedWorkers(), x: target.x, z: target.z, unitKind: kind))
+            if placementIsValid {
+                submitGameplayCommand(MultiplayerCommand(
+                    kind: "build",
+                    units: selectedWorkers(),
+                    x: target.x,
+                    z: target.z,
+                    unitKind: kind
+                ))
+            }
         } else if command == Renderer.commandAttackMove {
             sendGroundCommand("attackMove", to: target)
         } else if command == Renderer.commandPatrol {
@@ -353,14 +131,23 @@ extension Renderer {
     }
 
     func sendGroundCommand(_ kind: String, to target: SIMD3<Float>) {
-        multiplayer?.sendCommand(MultiplayerCommand(kind: kind, units: selectedNetworkUnits(), x: target.x, z: target.z))
+        submitGameplayCommand(MultiplayerCommand(
+            kind: kind,
+            units: selectedNetworkUnits(),
+            x: target.x,
+            z: target.z
+        ))
         pendingCommand = -1
         clearBuildPreview()
         unitSummary?.needsDisplay = true
     }
 
     func sendUnitCommand(_ kind: String, target: Int) {
-        multiplayer?.sendCommand(MultiplayerCommand(kind: kind, units: selectedNetworkUnits(), target: target))
+        submitGameplayCommand(MultiplayerCommand(
+            kind: kind,
+            units: selectedNetworkUnits(),
+            target: target
+        ))
         pendingCommand = -1
         clearBuildPreview()
         unitSummary?.needsDisplay = true
@@ -369,11 +156,20 @@ extension Renderer {
     func processMultiplayerCommands() {
         guard multiplayer?.role == .host else { return }
         for command in multiplayer?.drainCommands() ?? [] {
-            applyMultiplayerCommand(command)
+            if let sharedSimulation {
+                sharedSimulation.apply(command)
+            } else {
+                applyMultiplayerCommand(command)
+            }
         }
     }
 
     func applyMultiplayerCommand(_ command: MultiplayerCommand) {
+        guard command.isValid,
+              abs(command.x) <= Renderer.terrainHalf,
+              abs(command.z) <= Renderer.terrainHalf,
+              abs(command.endX) <= Renderer.terrainHalf,
+              abs(command.endZ) <= Renderer.terrainHalf else { return }
         let point = SIMD3<Float>(command.x, 0, command.z)
         switch command.kind {
         case "move":
@@ -383,29 +179,73 @@ extension Renderer {
         case "patrol":
             withNetworkUnits(command.units) { setGroupPath(to: point, patrol: true) }
         case "attackUnit":
-            guard units.indices.contains(command.target) else { return }
+            guard units.indices.contains(command.target),
+                  units[command.target].health > 0,
+                  isHostileToPlayer(units[command.target].faction) else { return }
             withNetworkUnits(command.units) { setGroupPath(to: units[command.target].position, attackMove: true, attackTarget: command.target) }
         case "gather":
+            guard resourceNodes.indices.contains(command.target) else { return }
             withNetworkUnits(command.units) { _ = assignSelectedWorkers(to: command.target) }
+        case "assignFood":
+            guard buildings.indices.contains(command.building) else { return }
+            withNetworkUnits(command.units) {
+                _ = assignSelectedWorkers(toFoodBuilding: command.building)
+            }
         case "garrison":
+            guard buildings.indices.contains(command.building) else { return }
             withNetworkUnits(command.units) { _ = garrisonSelectedUnits(in: command.building) }
         case "stop":
             withNetworkUnits(command.units) { stopSelectedUnits(hold: false) }
         case "hold":
             withNetworkUnits(command.units) { stopSelectedUnits(hold: true) }
         case "build":
-            guard command.unitKind >= 0 else { return }
+            guard Renderer.buildingNames.indices.contains(command.unitKind) else { return }
             withNetworkUnits(command.units) { placeBuilding(kind: command.unitKind, near: point) }
+        case "buildLine":
+            guard command.unitKind == Renderer.palisadeKind || command.unitKind == Renderer.wallKind else { return }
+            let end = SIMD3<Float>(command.endX, 0, command.endZ)
+            withNetworkUnits(command.units) { placeWallLine(kind: command.unitKind, from: point, to: end) }
         case "produce":
+            guard (0..<Renderer.unitTypeCount).contains(command.unitKind) else { return }
             withNetworkBuilding(command.building) { produceUnit(kind: command.unitKind) }
+        case "continuousProduce":
+            withNetworkBuilding(command.building) { toggleSelectedBuildingContinuousProduction() }
         case "upgrade":
             withNetworkBuilding(command.building) { upgradeSelectedBuilding() }
         case "unitUpgrade":
+            guard (0..<Renderer.unitTypeCount).contains(command.unitKind) else { return }
             withNetworkBuilding(command.building) { upgradeUnit(kind: command.unitKind) }
         case "cancelQueue":
             withNetworkBuilding(command.building) { cancelSelectedBuildingQueue() }
         case "eject":
             withNetworkBuilding(command.building) { ejectSelectedBuildingGarrison() }
+        case "relation":
+            guard let status = DiplomaticStatus(rawValue: command.command) else { return }
+            setPlayerRelation(with: command.target, to: status)
+        case "trade":
+            guard command.units.count == 4 else { return }
+            _ = tradeOffer(
+                with: command.target,
+                sendKind: command.units[0],
+                sendAmount: command.units[1],
+                receiveKind: command.units[2],
+                receiveAmount: command.units[3]
+            )
+        case "diplomacy":
+            guard command.units.count == 5 else { return }
+            let flags = command.units[4]
+            _ = proposeDiplomaticAgreement(
+                with: command.target,
+                desiredRelation: DiplomaticStatus(rawValue: command.command),
+                offerMap: flags & GameDiplomacyProposalFlag.offerMapInformation != 0,
+                requestMap: flags & GameDiplomacyProposalFlag.requestMapInformation != 0,
+                offerTribute: flags & GameDiplomacyProposalFlag.offerRegularTribute != 0,
+                requestTribute: flags & GameDiplomacyProposalFlag.requestRegularTribute != 0,
+                offerKind: command.units[0],
+                offerAmount: command.units[1],
+                requestKind: command.units[2],
+                requestAmount: command.units[3]
+            )
         default:
             break
         }
@@ -423,7 +263,9 @@ extension Renderer {
     }
 
     func withNetworkBuilding(_ index: Int, _ body: () -> Void) {
-        guard buildings.indices.contains(index), !buildings[index].enemy else { return }
+        guard buildings.indices.contains(index),
+              buildings[index].faction == Renderer.playerFaction,
+              buildings[index].health > 0 else { return }
         withSavedSelection {
             for i in units.indices { units[i].selected = false }
             for i in buildings.indices { buildings[i].selected = i == index }
@@ -450,7 +292,7 @@ extension Renderer {
     }
 
     func broadcastMultiplayerSnapshot(dt: Float) {
-        guard multiplayer?.role == .host else { return }
+        guard multiplayer?.role == .host, multiplayer?.hasConnectedPeers == true else { return }
         multiplayerSnapshotTimer += dt
         guard multiplayerSnapshotTimer >= 0.10 else { return }
         multiplayerSnapshotTimer = 0
@@ -458,7 +300,10 @@ extension Renderer {
     }
 
     func makeMultiplayerSnapshot() -> MultiplayerSnapshot {
-        MultiplayerSnapshot(
+        if let sharedSimulation {
+            return sharedSimulation.makeSnapshot(forViewer: Renderer.playerFaction)
+        }
+        let snapshot = MultiplayerSnapshot(
             frame: frameIndex,
             units: units.map { unit in
                 MultiplayerUnitState(
@@ -481,7 +326,11 @@ extension Renderer {
                     carryingKind: unit.carryingKind,
                     returningResource: unit.returningResource,
                     garrisonedIn: unit.garrisonedIn,
-                    garrisonTarget: unit.garrisonTarget
+                    garrisonTarget: unit.garrisonTarget,
+                    constructionTarget: unit.constructionTarget,
+                    workBuilding: unit.workBuilding,
+                    facing: unit.facing,
+                    workAnimation: unit.workAnimation
                 )
             },
             buildings: buildings.map { building in
@@ -496,16 +345,49 @@ extension Renderer {
                     faction: building.faction,
                     garrison: building.garrison,
                     productionQueue: building.productionQueue,
-                    productionTimer: building.productionTimer
+                    productionTimer: building.productionTimer,
+                    constructionProgress: building.constructionProgress,
+                    rotationY: building.rotationY,
+                    constructionGroup: building.constructionGroup
                 )
             },
+            continuousProductionKinds: continuousProductionKinds,
             resourceAmounts: resourceNodes.map(\.amount),
             resourceStock: resourceStock,
             factionResourceStock: factionResourceStock,
             factionPopulationCaps: factionPopulationCaps,
             factionTeams: factionTeams,
+            factionRelations: factionRelations.map { $0.map(\.rawValue) },
+            factionMapKnowledge: factionMapKnowledge,
+            tributeAgreements: tributeAgreements,
+            diplomacyMessage: diplomacyMessage,
             unitUpgradeLevels: unitUpgradeLevels,
-            populationCap: populationCap
+            populationCap: populationCap,
+            resources: resourceNodes.map { resource in
+                MultiplayerResourceState(
+                    x: resource.position.x,
+                    y: resource.position.y,
+                    z: resource.position.z,
+                    amount: resource.amount,
+                    kind: resource.kind,
+                    style: resource.style
+                )
+            },
+            researchedTechnologies: researchedTechnologies.sorted(),
+            activeTechnology: activeTechnology,
+            technologyResearchRemaining: technologyResearchRemaining
+        )
+        guard multiplayer?.role == .host else { return snapshot }
+        multiplayerVisibility = MultiplayerSnapshotPrivacy.updatedVisibility(
+            multiplayerVisibility,
+            from: snapshot,
+            forViewer: Renderer.playerFaction
+        )
+        return MultiplayerSnapshotPrivacy.redactedSnapshot(
+            snapshot,
+            visibility: multiplayerVisibility,
+            knownResourceAmounts: &multiplayerKnownResourceAmounts,
+            forViewer: Renderer.playerFaction
         )
     }
 
@@ -516,8 +398,14 @@ extension Renderer {
     }
 
     func applyMultiplayerSnapshot(_ snapshot: MultiplayerSnapshot) {
+        guard snapshot.units.count <= Renderer.maxUnitCount,
+              snapshot.buildings.count <= Renderer.maxBuildingCount,
+              snapshot.resources.count <= Renderer.maxResourceCount else {
+            return
+        }
         let selectedUnits = Set(units.indices.filter { units[$0].selected })
         let selectedBuilding = selectedBuildingIndex()
+        let previousBuildingCells = buildingCells
         units = snapshot.units.enumerated().map { index, state in
             var unit = Unit(position: SIMD3<Float>(state.x, state.y, state.z), kind: state.kind)
             unit.selected = selectedUnits.contains(index) && state.faction == Renderer.playerFaction && state.health > 0 && state.garrisonedIn < 0
@@ -537,22 +425,45 @@ extension Renderer {
             unit.returningResource = state.returningResource
             unit.garrisonedIn = state.garrisonedIn
             unit.garrisonTarget = state.garrisonTarget
+            unit.constructionTarget = state.constructionTarget
+            unit.workBuilding = state.workBuilding ?? -1
+            unit.facing = state.facing ?? 0
+            unit.workAnimation = state.workAnimation ?? UnitWorkAnimation.none.rawValue
             return unit
         }
         buildings = snapshot.buildings.enumerated().map { index, state in
             var building = Building(position: SIMD3<Float>(state.x, state.y, state.z), kind: state.kind)
             building.level = state.level
-            building.selected = (selectedBuilding.map { $0 == index } ?? false) && !state.enemy && state.health > 0
+            building.selected = (selectedBuilding.map { $0 == index } ?? false) &&
+                state.faction == Renderer.playerFaction && state.health > 0
             building.health = state.health
             building.enemy = state.enemy
             building.faction = state.faction
             building.garrison = state.garrison
             building.productionQueue = state.productionQueue
             building.productionTimer = state.productionTimer
+            building.constructionProgress = state.constructionProgress
+            building.rotationY = state.rotationY
+            building.constructionGroup = state.constructionGroup
             return building
         }
-        for i in resourceNodes.indices where i < snapshot.resourceAmounts.count {
-            resourceNodes[i].amount = snapshot.resourceAmounts[i]
+        continuousProductionKinds = Array((snapshot.continuousProductionKinds + Array(
+            repeating: -1,
+            count: max(0, buildings.count - snapshot.continuousProductionKinds.count)
+        )).prefix(buildings.count))
+        if snapshot.resources.isEmpty {
+            for i in resourceNodes.indices where i < snapshot.resourceAmounts.count {
+                resourceNodes[i].amount = snapshot.resourceAmounts[i]
+            }
+        } else {
+            resourceNodes = snapshot.resources.map { state in
+                ResourceNode(
+                    position: SIMD3<Float>(state.x, state.y, state.z),
+                    amount: state.amount,
+                    kind: state.kind,
+                    style: state.style
+                )
+            }
         }
         for i in resourceStock.indices where i < snapshot.resourceStock.count {
             resourceStock[i] = snapshot.resourceStock[i]
@@ -560,11 +471,62 @@ extension Renderer {
         factionResourceStock = snapshot.factionResourceStock
         factionPopulationCaps = snapshot.factionPopulationCaps
         factionTeams = snapshot.factionTeams
+        if !snapshot.factionRelations.isEmpty {
+            let count = max(4, snapshot.factionRelations.count)
+            var relations = Array(
+                repeating: Array(repeating: DiplomaticStatus.neutral, count: count),
+                count: count
+            )
+            for faction in 0..<count { relations[faction][faction] = .allied }
+            for faction in snapshot.factionRelations.indices where faction < count {
+                for partner in snapshot.factionRelations[faction].indices where partner < count {
+                    relations[faction][partner] = DiplomaticStatus(
+                        rawValue: snapshot.factionRelations[faction][partner]
+                    ) ?? .hostile
+                }
+            }
+            factionRelations = relations
+        }
+        factionMapKnowledge = Array((snapshot.factionMapKnowledge + Array(
+            repeating: 0,
+            count: max(0, MultiplayerProtocol.maxSnapshotFactions - snapshot.factionMapKnowledge.count)
+        )).prefix(MultiplayerProtocol.maxSnapshotFactions))
+        tributeAgreements = snapshot.tributeAgreements
+        diplomacyMessage = snapshot.diplomacyMessage
         for i in unitUpgradeLevels.indices where i < snapshot.unitUpgradeLevels.count {
             unitUpgradeLevels[i] = snapshot.unitUpgradeLevels[i]
         }
+        researchedTechnologies = Set(snapshot.researchedTechnologies.filter(Renderer.technologies.indices.contains))
+        activeTechnology = Renderer.technologies.indices.contains(snapshot.activeTechnology) ? snapshot.activeTechnology : -1
+        technologyResearchRemaining = max(0, snapshot.technologyResearchRemaining)
         populationCap = snapshot.populationCap
         frameIndex = max(frameIndex, snapshot.frame)
-        refreshBlockedCells()
+        applyMultiplayerVisibility(snapshot)
+        if Renderer.makeBuildingCells(buildings) != previousBuildingCells {
+            refreshBlockedCells()
+        }
+    }
+
+    func applyMultiplayerVisibility(_ snapshot: MultiplayerSnapshot) {
+        guard snapshot.visibilityViewerFaction == Renderer.playerFaction,
+              snapshot.visibilityWidth == Renderer.gridSize,
+              snapshot.visibilityHeight == Renderer.gridSize,
+              snapshot.visibility.count == Renderer.cellCount else { return }
+        var changed = false
+        for cell in snapshot.visibility.indices
+            where snapshot.visibility[cell] != MultiplayerProtocol.visibilityUnseen {
+            if !exploredCells[cell] {
+                exploredCells[cell] = true
+                exploredCellCount += 1
+                changed = true
+            }
+            let fogCell = Renderer.fogIndex(forCell: cell)
+            fogExploredCells[fogCell] = true
+            fogExploredGPU[fogCell] = 1
+        }
+        if changed {
+            fogBufferDirty = true
+            minimapTextureDirty = true
+        }
     }
 }

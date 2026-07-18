@@ -1,0 +1,4 @@
+module CENet {
+    header "enet/enet.h"
+    export *
+}

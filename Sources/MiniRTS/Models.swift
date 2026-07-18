@@ -1,4 +1,5 @@
 import Foundation
+import MiniRTSCore
 import QuartzCore
 import SQLite3
 import simd
@@ -6,64 +7,97 @@ import simd
 struct Vertex {
     var position: SIMD4<Float>
     var color: SIMD4<Float>
-    init(_ x: Float, _ y: Float, _ z: Float, _ color: SIMD4<Float>) {
+    var normal: SIMD4<Float>
+    init(_ x: Float, _ y: Float, _ z: Float, _ color: SIMD4<Float>, normal: SIMD3<Float> = SIMD3<Float>(0, 1, 0), lit: Bool = false) {
         self.position = SIMD4<Float>(x, y, z, 1)
         self.color = color
+        self.normal = SIMD4<Float>(normal.x, normal.y, normal.z, lit ? 1 : 0)
     }
+}
+struct TexturedVertex {
+    var position: SIMD4<Float>
+    var uv: SIMD4<Float>
+    init(_ x: Float, _ y: Float, _ z: Float, _ u: Float, _ v: Float) {
+        self.position = SIMD4<Float>(x, y, z, 1)
+        self.uv = SIMD4<Float>(u, v, 0, 0)
+    }
+}
+struct BuildingVertex: Hashable {
+    var position: SIMD4<Float>
+    var normal: SIMD4<Float>
+    var uv: SIMD4<Float>
+    init(position: SIMD3<Float>, normal: SIMD3<Float>, uv: SIMD2<Float>) {
+        self.position = SIMD4<Float>(position.x, position.y, position.z, 1)
+        self.normal = SIMD4<Float>(normal.x, normal.y, normal.z, 0)
+        self.uv = SIMD4<Float>(uv.x, uv.y, 0, 0)
+    }
+}
+struct PackedBuildingVertex {
+    var px: Float
+    var py: Float
+    var pz: Float
+    var nx: Float
+    var ny: Float
+    var nz: Float
+    var u: Float
+    var v: Float
+    init(_ vertex: BuildingVertex) {
+        px = vertex.position.x
+        py = vertex.position.y
+        pz = vertex.position.z
+        nx = vertex.normal.x
+        ny = vertex.normal.y
+        nz = vertex.normal.z
+        u = vertex.uv.x
+        v = vertex.uv.y
+    }
+}
+struct BuildingInstance {
+    var offset: SIMD4<Float>
+    var tint: SIMD4<Float>
+    var construction: SIMD4<Float>
 }
 struct Uniforms {
     var viewProjection: simd_float4x4
     var offset: SIMD4<Float>
+    var lightDirection: SIMD4<Float>
+    var cameraPosition: SIMD4<Float>
+    var lighting: SIMD4<Float>
+}
+struct TexturedUniforms {
+    var viewProjection: simd_float4x4
+    var offset: SIMD4<Float>
+    var atlasRect: SIMD4<Float>
+    var tint: SIMD4<Float>
+}
+struct WaterUniforms {
+    var viewProjection: simd_float4x4
+    var cameraPosition: SIMD4<Float>
+    var lightDirection: SIMD4<Float>
+    var parameters: SIMD4<Float>
+}
+struct UnitUniforms {
+    var viewProjection: simd_float4x4
+    var lightDirection: SIMD4<Float>
+    var cameraPosition: SIMD4<Float>
+    var parameters: SIMD4<Float>
+}
+struct TexturedInstance {
+    var offset: SIMD4<Float>
+    var atlasRect: SIMD4<Float>
 }
 struct Instance {
     var offset: SIMD4<Float>
     var tint: SIMD4<Float>
 }
-struct Unit {
-    var position = SIMD3<Float>(0, 0, 0)
-    var path: [SIMD3<Float>] = []
-    var kind = 0
-    var selected = false
-    var health: Float = 1
-    var enemy = false
-    var faction = Renderer.playerFaction
-    var goal = -1
-    var order = 0
-    var lastCell = -1
-    var waitFrames = 0
-    var cooldown: Float = 0
-    var attackMove = false
-    var attackTarget = -1
-    var holdPosition = false
-    var patrolStart = -1
-    var patrolEnd = -1
-    var resourceTarget = -1
-    var carrying = 0
-    var carryingKind = -1
-    var harvestTimer: Float = 0
-    var returningResource = false
-    var garrisonedIn = -1
-    var garrisonTarget = -1
-}
-struct Building {
-    var position = SIMD3<Float>(0, 0, 0)
-    var kind = 0
-    var level = 1
-    var selected = false
-    var health: Float = 1
-    var enemy = false
-    var faction = Renderer.playerFaction
-    var cooldown: Float = 0
-    var garrison: [Int] = []
-    var productionQueue: [Int] = []
-    var productionTimer: Float = 0
-}
-struct ResourceNode {
-    var position = SIMD3<Float>(0, 0, 0)
-    var amount = 0
-    var kind = 0
-    var style = 0
-}
+typealias Unit = GameUnit
+typealias Building = GameBuilding
+typealias ResourceNode = GameResourceNode
+typealias FactionProfile = GameFactionProfile
+typealias DiplomaticStatus = GameDiplomaticStatus
+typealias AIDifficulty = GameAIDifficulty
+typealias FlowSignature = GameFlowSignature
+typealias UnitWorkAnimation = GameUnitWorkAnimation
 
 final class FPSStats {
     var lastTime = CACurrentMediaTime()
@@ -99,6 +133,62 @@ final class FPSStats {
         }
         recentAvg = recentTotal / Float(samples.count)
         return dt
+    }
+}
+
+struct FrameProfilerRow {
+    var name: String
+    var lastMs: Double
+    var avgMs: Double
+    var maxMs: Double
+}
+
+final class FrameProfiler {
+    let order = ["frame", "game", "grid", "workers", "production", "enemyAI", "combat", "flow", "pathPlan", "move", "pathPreview", "terrain", "units", "bars", "fog", "minimap", "encode", "gpu"]
+    var frameStart: Double = 0
+    var current: [String: Double] = [:]
+    var samples: [String: [Double]] = [:]
+    let sampleLimit = 120
+
+    func beginFrame() {
+        frameStart = CACurrentMediaTime()
+        current.removeAll(keepingCapacity: true)
+    }
+
+    func start() -> Double {
+        CACurrentMediaTime()
+    }
+
+    func stop(_ name: String, _ start: Double) {
+        current[name, default: 0] += CACurrentMediaTime() - start
+    }
+
+    func endFrame() {
+        guard frameStart > 0 else { return }
+        current["frame", default: 0] += CACurrentMediaTime() - frameStart
+        for (name, value) in current {
+            recordSample(name, value: value)
+        }
+        frameStart = 0
+    }
+
+    func recordSample(_ name: String, value: Double) {
+        var values = samples[name] ?? []
+        values.append(value)
+        if values.count > sampleLimit {
+            values.removeFirst(values.count - sampleLimit)
+        }
+        samples[name] = values
+    }
+
+    func rows() -> [FrameProfilerRow] {
+        order.compactMap { name in
+            guard let values = samples[name], let last = values.last else { return nil }
+            let total = values.reduce(0, +)
+            let avg = total / Double(values.count)
+            let maxValue = values.max() ?? last
+            return FrameProfilerRow(name: name, lastMs: last * 1000, avgMs: avg * 1000, maxMs: maxValue * 1000)
+        }
     }
 }
 

@@ -1,4 +1,5 @@
 import Foundation
+import MiniRTSCore
 import simd
 
 struct EnemyAIState {
@@ -47,9 +48,10 @@ extension Renderer {
 
     func updateEnemyAI(dt: Float) -> Bool {
         guard enemyAIEnabled else { return false }
+        if enemyAttackTimer > 0 { enemyAttackTimer -= dt }
         enemyAI.thinkTimer -= dt
         guard enemyAI.thinkTimer <= 0 else { return false }
-        enemyAI.thinkTimer = Renderer.enemyThinkInterval
+        enemyAI.thinkTimer = aiDifficulty.thinkInterval
 
         var changed = false
         for faction in activeEnemyFactions() {
@@ -72,6 +74,7 @@ extension Renderer {
             enemyAI.lastEnemyHealth = context.enemyHealth
             enemyAI.lastBuildingHealth = context.buildingHealth
         }
+        updateEnemyTrade()
         return changed
     }
 
@@ -131,9 +134,23 @@ extension Renderer {
             changed = setEnemyGroup(context.woundedEnemies, faction: context.faction, target: context.rallyPoint, attackMove: false) || changed
         }
 
-        let attackers = context.healthyEnemies
+        let soldiers = context.healthyEnemies.filter { units[$0].kind != Renderer.workerKind }
+        let laborers  = context.healthyEnemies.filter { units[$0].kind == Renderer.workerKind }
+
+        if !laborers.isEmpty {
+            changed = setEnemyGroup(laborers, faction: context.faction, target: context.rallyPoint, attackMove: false) || changed
+        }
+
+        let attackers = soldiers
+        let canAttack = attackers.count >= aiDifficulty.minMilitaryForAttack && enemyAttackTimer <= 0
+
         guard !attackers.isEmpty else {
             return setEnemyGroup(context.enemyUnits, faction: context.faction, target: context.rallyPoint, attackMove: false) || changed
+        }
+
+        guard canAttack else {
+            changed = setEnemyGroup(attackers, faction: context.faction, target: context.rallyPoint, attackMove: false) || changed
+            return changed
         }
 
         switch action.kind {
@@ -183,20 +200,21 @@ extension Renderer {
             units[i].harvestTimer = 0
             units[i].returningResource = false
             units[i].garrisonTarget = -1
+            units[i].constructionTarget = -1
+            units[i].workAnimation = UnitWorkAnimation.none.rawValue
         }
-        flows[order] = makeFlow(goals: goals, blocked: movingOrderBlockedCells())
-        removeUnusedFlows()
+        rebuildFlows()
         return true
     }
 
     func updateEnemyConstruction(_ context: EnemyAIContext) -> Bool {
         let faction = context.faction
         ensureFaction(faction)
-        factionBuildTimers[faction] -= Renderer.enemyThinkInterval
+        factionBuildTimers[faction] -= aiDifficulty.thinkInterval
         guard factionBuildTimers[faction] <= 0,
               let plan = enemyBuildPlan(context),
               placeEnemyBuilding(kind: plan.kind, faction: faction, near: plan.point) else { return false }
-        factionBuildTimers[faction] = plan.kind == 2 ? 7.0 : 10.0
+        factionBuildTimers[faction] = (plan.kind == 2 ? 7.0 : 10.0) * aiDifficulty.buildTimerMultiplier
         return true
     }
 
@@ -242,7 +260,7 @@ extension Renderer {
     func updateEnemyProduction(faction: Int, context: EnemyAIContext) -> Bool {
         ensureFaction(faction)
         var changed = false
-        for i in buildings.indices where buildings[i].faction == faction && buildings[i].health > 0 {
+        for i in buildings.indices where buildings[i].faction == faction && buildingIsComplete(i) {
             guard buildings[i].productionQueue.count < 2,
                   factionUsedPopulation(faction) < factionPopulationCaps[faction],
                   let kind = enemyUnitToProduce(building: i, context: context),
@@ -275,14 +293,15 @@ extension Renderer {
         let bases = buildingCount(kind: 0, faction: faction)
         let barracks = buildingCount(kind: 1, faction: faction)
         let towers = buildingCount(kind: 2, faction: faction)
-        factionResourceStock[faction][Renderer.food] += 8 + workers * 2 + bases * 4
-        factionResourceStock[faction][Renderer.wood] += 10 + workers + bases * 5
-        factionResourceStock[faction][Renderer.stone] += 4 + barracks * 4 + towers
-        factionResourceStock[faction][Renderer.gold] += 2 + towers * 2
+        let mult = aiDifficulty.incomeMultiplier
+        factionResourceStock[faction][Renderer.food] += Int(Float(8 + workers * 2 + bases * 4) * mult)
+        factionResourceStock[faction][Renderer.wood] += Int(Float(10 + workers + bases * 5) * mult)
+        factionResourceStock[faction][Renderer.stone] += Int(Float(4 + barracks * 4 + towers) * mult)
+        factionResourceStock[faction][Renderer.gold] += Int(Float(2 + towers * 2) * mult)
     }
 
     func activeEnemyFactions() -> [Int] {
-        var active: Set<Int> = [Renderer.firstEnemyFaction]
+        var active: Set<Int> = [1, 2, 3]
         for unit in units where unit.health > 0 && isHostileToPlayer(unit.faction) {
             active.insert(unit.faction)
         }
@@ -294,18 +313,50 @@ extension Renderer {
 
     func ensureFaction(_ faction: Int) {
         guard faction >= 0 else { return }
+        if faction < factionTeams.count,
+           faction < factionRelations.count,
+           faction < factionResourceStock.count,
+           faction < factionPopulationCaps.count,
+           faction < factionBuildTimers.count {
+            return
+        }
         while factionTeams.count <= faction { factionTeams.append(1) }
-        while factionResourceStock.count <= faction { factionResourceStock.append(Renderer.enemyStartingResources) }
-        while factionPopulationCaps.count <= faction { factionPopulationCaps.append(Renderer.enemyStartingPopulationCap) }
-        while factionBuildTimers.count <= faction { factionBuildTimers.append(4) }
+        while factionRelations.count <= faction {
+            var row: [DiplomaticStatus] = []
+            for _ in 0..<factionRelations.count { row.append(.neutral) }
+            row.append(.allied)
+            factionRelations.append(row)
+            for i in 0..<factionRelations.count - 1 { factionRelations[i].append(.neutral) }
+        }
+        if factionResourceStock.count <= faction {
+            let resources = Renderer.enemyStartingResources.map { Int(Float($0) * aiDifficulty.startingResourcesMultiplier) }
+            while factionResourceStock.count <= faction { factionResourceStock.append(resources) }
+        }
+        while factionPopulationCaps.count <= faction { factionPopulationCaps.append(aiDifficulty.startingPopulationCap) }
+        while factionBuildTimers.count <= faction { factionBuildTimers.append(4 * aiDifficulty.buildTimerMultiplier) }
     }
 
     func team(for faction: Int) -> Int {
         faction >= 0 && faction < factionTeams.count ? factionTeams[faction] : 1
     }
 
+    func relation(between a: Int, _ b: Int) -> DiplomaticStatus {
+        guard a >= 0, b >= 0 else { return .hostile }
+        let highestFaction = max(a, b)
+        ensureFaction(highestFaction)
+        guard a < factionRelations.count, b < factionRelations[a].count else { return a == b ? .allied : .hostile }
+        return factionRelations[a][b]
+    }
+
     func factionsAreHostile(_ a: Int, _ b: Int) -> Bool {
-        team(for: a) != team(for: b)
+        guard a >= 0, b >= 0 else { return true }
+        let highestFaction = max(a, b)
+        ensureFaction(highestFaction)
+        guard a < factionRelations.count,
+              b < factionRelations.count,
+              b < factionRelations[a].count,
+              a < factionRelations[b].count else { return a != b }
+        return factionRelations[a][b].canAttack || factionRelations[b][a].canAttack
     }
 
     func isHostileToPlayer(_ faction: Int) -> Bool {
@@ -314,6 +365,246 @@ extension Renderer {
 
     func isPlayerFaction(_ faction: Int) -> Bool {
         faction == Renderer.playerFaction
+    }
+
+    func setPlayerRelation(with faction: Int, to status: DiplomaticStatus) {
+        guard faction != Renderer.playerFaction else { return }
+        if usesSharedGameplay {
+            submitGameplayCommand(MultiplayerCommand(
+                kind: "relation",
+                target: faction,
+                command: status.rawValue
+            ))
+            return
+        }
+        ensureFaction(faction)
+        factionRelations[Renderer.playerFaction][faction] = status
+        factionRelations[faction][Renderer.playerFaction] = status
+        if status == .hostile {
+            tributeAgreements.removeAll {
+                ($0.payer == Renderer.playerFaction && $0.recipient == faction) ||
+                    ($0.payer == faction && $0.recipient == Renderer.playerFaction)
+            }
+            diplomacyMessage = "Guerra dichiarata a " + factionProfile(for: faction).name + ". I tributi sono cessati."
+        }
+        for index in units.indices {
+            units[index].enemy = isHostileToPlayer(units[index].faction)
+            if units[index].faction != Renderer.playerFaction { units[index].selected = false }
+        }
+        for index in buildings.indices {
+            buildings[index].enemy = isHostileToPlayer(buildings[index].faction)
+            if buildings[index].faction != Renderer.playerFaction { buildings[index].selected = false }
+        }
+        rebuildUnitGrid()
+        fogBufferDirty = true
+        minimapTextureDirty = true
+        minimap?.needsDisplay = true
+        unitSummary?.needsDisplay = true
+    }
+
+    func proposeDiplomaticAgreement(
+        with faction: Int,
+        desiredRelation: DiplomaticStatus?,
+        offerMap: Bool,
+        requestMap: Bool,
+        offerTribute: Bool,
+        requestTribute: Bool,
+        offerKind: Int,
+        offerAmount: Int,
+        requestKind: Int,
+        requestAmount: Int
+    ) -> String {
+        var flags = 0
+        if offerMap { flags |= GameDiplomacyProposalFlag.offerMapInformation }
+        if requestMap { flags |= GameDiplomacyProposalFlag.requestMapInformation }
+        if offerTribute { flags |= GameDiplomacyProposalFlag.offerRegularTribute }
+        if requestTribute { flags |= GameDiplomacyProposalFlag.requestRegularTribute }
+        guard flags > 0 || desiredRelation != nil else { return "Aggiungi almeno un termine alla proposta." }
+        guard !offerTribute || (10...500).contains(offerAmount),
+              !requestTribute || (10...500).contains(requestAmount) else {
+            return "I tributi devono essere compresi tra 10 e 500 risorse."
+        }
+        if usesSharedGameplay {
+            submitGameplayCommand(MultiplayerCommand(
+                kind: "diplomacy",
+                units: [offerKind, offerAmount, requestKind, requestAmount, flags],
+                target: faction,
+                command: desiredRelation?.rawValue ?? -1
+            ))
+            return "Il messaggero è partito; attendi la risposta della fazione."
+        }
+        ensureFaction(faction)
+        guard !offerTribute || factionResourceStock[Renderer.playerFaction][offerKind] >= offerAmount,
+              !requestTribute || factionResourceStock[faction][requestKind] >= requestAmount else {
+            return "La proposta non è sostenibile con le risorse disponibili."
+        }
+        var score: Int
+        switch relation(between: Renderer.playerFaction, faction) {
+        case .allied: score = 80
+        case .neutral: score = 20
+        case .hostile: score = -60
+        }
+        if desiredRelation == .allied && relation(between: Renderer.playerFaction, faction) != .allied { score -= 90 }
+        if desiredRelation == .neutral && relation(between: Renderer.playerFaction, faction) == .hostile { score -= 45 }
+        if offerMap { score += 80 }
+        if requestMap { score -= 80 }
+        if offerTribute { score += tributeDiplomaticValue(kind: offerKind, amount: offerAmount) }
+        if requestTribute { score -= tributeDiplomaticValue(kind: requestKind, amount: requestAmount) }
+        let name = factionProfile(for: faction).name
+        guard score >= 0 else {
+            diplomacyMessage = name + " rifiuta: le concessioni non compensano le richieste."
+            return diplomacyMessage
+        }
+        if let desiredRelation { setPlayerRelation(with: faction, to: desiredRelation) }
+        if offerMap { shareMapInformation(from: Renderer.playerFaction, with: faction) }
+        if requestMap { shareMapInformation(from: faction, with: Renderer.playerFaction) }
+        if offerTribute { setTribute(from: Renderer.playerFaction, to: faction, kind: offerKind, amount: offerAmount) }
+        if requestTribute { setTribute(from: faction, to: Renderer.playerFaction, kind: requestKind, amount: requestAmount) }
+        diplomacyMessage = name + " accetta. Il nuovo accordo è in vigore."
+        return diplomacyMessage
+    }
+
+    func updateRegularTributes() -> Bool {
+        guard !tributeAgreements.isEmpty else { return false }
+        var changed = false
+        for index in tributeAgreements.indices.reversed() {
+            let agreement = tributeAgreements[index]
+            guard frameIndex >= agreement.nextPaymentFrame else { continue }
+            ensureFaction(max(agreement.payer, agreement.recipient))
+            if factionsAreHostile(agreement.payer, agreement.recipient) ||
+                factionResourceStock[agreement.payer][agreement.resourceKind] < agreement.amount {
+                tributeAgreements.remove(at: index)
+                diplomacyMessage = "Un tributo regolare è cessato per guerra o insolvenza."
+                changed = true
+                continue
+            }
+            factionResourceStock[agreement.payer][agreement.resourceKind] -= agreement.amount
+            factionResourceStock[agreement.recipient][agreement.resourceKind] += agreement.amount
+            tributeAgreements[index].nextPaymentFrame = agreement.nextPaymentFrame + 3_600
+            changed = true
+        }
+        if changed {
+            resourceStock = factionResourceStock[Renderer.playerFaction]
+            resourceBar?.needsDisplay = true
+        }
+        return changed
+    }
+
+    func activeTribute(from payer: Int, to recipient: Int) -> GameTributeAgreement? {
+        tributeAgreements.first { $0.payer == payer && $0.recipient == recipient }
+    }
+
+    func hasMapInformation(from source: Int, recipient: Int = Renderer.playerFaction) -> Bool {
+        factionMapKnowledge.indices.contains(recipient) && factionMapKnowledge[recipient] & (1 << source) != 0
+    }
+
+    private func tributeDiplomaticValue(kind: Int, amount: Int) -> Int {
+        let weights = [1, 1, 2, 3]
+        return amount * weights[kind] * 3 / 5
+    }
+
+    private func setTribute(from payer: Int, to recipient: Int, kind: Int, amount: Int) {
+        tributeAgreements.removeAll { $0.payer == payer && $0.recipient == recipient }
+        tributeAgreements.append(GameTributeAgreement(
+            payer: payer,
+            recipient: recipient,
+            resourceKind: kind,
+            amount: amount,
+            nextPaymentFrame: frameIndex + 3_600
+        ))
+    }
+
+    private func shareMapInformation(from source: Int, with recipient: Int) {
+        guard factionMapKnowledge.indices.contains(recipient) else { return }
+        factionMapKnowledge[recipient] |= 1 << source
+        guard recipient == Renderer.playerFaction else { return }
+        for unit in units where unit.health > 0 && unit.faction == source {
+            revealDiplomaticMap(around: unit.position, radius: Renderer.sightRadius)
+        }
+        for building in buildings where building.health > 0 && building.faction == source {
+            revealDiplomaticMap(around: building.position, radius: Renderer.buildingSightRadius)
+        }
+        fogBufferDirty = true
+        minimapTextureDirty = true
+        minimap?.needsDisplay = true
+    }
+
+    private func revealDiplomaticMap(around position: SIMD3<Float>, radius: Int) {
+        let center = Renderer.fogIndex(forCell: Renderer.cellFor(position))
+        let centerX = center % Renderer.fogTextureSize
+        let centerZ = center / Renderer.fogTextureSize
+        let fogRadius = max(1, radius / Renderer.fogTextureScale)
+        for z in max(0, centerZ - fogRadius)...min(Renderer.fogTextureSize - 1, centerZ + fogRadius) {
+            for x in max(0, centerX - fogRadius)...min(Renderer.fogTextureSize - 1, centerX + fogRadius) {
+                let dx = x - centerX
+                let dz = z - centerZ
+                if dx * dx + dz * dz <= fogRadius * fogRadius { markFogExplored(z * Renderer.fogTextureSize + x) }
+            }
+        }
+    }
+
+    func quickTrade(with faction: Int) -> String {
+        let playerKinds = resourceStock.indices.sorted { resourceStock[$0] > resourceStock[$1] }
+        guard let sendKind = playerKinds.first else { return "Nessuna risorsa disponibile." }
+        let receiveKind = (sendKind + 1) % Renderer.resourceTypeCount
+        return tradeOffer(
+            with: faction, sendKind: sendKind, sendAmount: 50,
+            receiveKind: receiveKind, receiveAmount: tradeReceiveLimit(for: 50)
+        )
+    }
+
+    func hasCompletedMarket(faction: Int = Renderer.playerFaction) -> Bool {
+        buildings.indices.contains {
+            buildings[$0].faction == faction && buildings[$0].kind == Renderer.marketKind
+                && buildingIsComplete($0)
+        }
+    }
+
+    func tradeReceiveLimit(for offeredAmount: Int) -> Int {
+        let rate: Float = technologyIsResearched(Renderer.technologyGlassblowing) ? 1 : 0.8
+        return Int((Float(max(0, offeredAmount)) * rate).rounded(.down))
+    }
+
+    func tradeOffer(
+        with faction: Int, sendKind: Int, sendAmount: Int,
+        receiveKind: Int, receiveAmount: Int
+    ) -> String {
+        guard hasCompletedMarket() else { return "Costruisci e completa un Mercato per commerciare." }
+        guard relation(between: Renderer.playerFaction, faction).canTrade else {
+            return "Serve un'alleanza per commerciare."
+        }
+        guard (0..<Renderer.resourceTypeCount).contains(sendKind),
+              (0..<Renderer.resourceTypeCount).contains(receiveKind), sendKind != receiveKind,
+              sendAmount > 0, receiveAmount > 0 else { return "L'offerta non è valida." }
+        guard receiveAmount <= tradeReceiveLimit(for: sendAmount) else {
+            return "La controfferta supera il valore accettabile."
+        }
+        ensureFaction(faction)
+        guard resourceStock[sendKind] >= sendAmount else {
+            return "Non hai abbastanza \(Renderer.resourceNames[sendKind])."
+        }
+        guard factionResourceStock[faction][receiveKind] >= receiveAmount else {
+            return "\(factionProfile(for: faction).name) non dispone della quantità richiesta."
+        }
+        if usesSharedGameplay {
+            submitGameplayCommand(MultiplayerCommand(
+                kind: "trade",
+                units: [sendKind, sendAmount, receiveKind, receiveAmount],
+                target: faction
+            ))
+            return "Proposta inviata: lo scambio sarà registrato nello stato condiviso."
+        }
+        var send = Array(repeating: 0, count: Renderer.resourceTypeCount)
+        var receive = Array(repeating: 0, count: Renderer.resourceTypeCount)
+        send[sendKind] = sendAmount
+        receive[receiveKind] = receiveAmount
+        factionResourceStock[Renderer.playerFaction] = resourceStock
+        guard tradeResources(
+            from: Renderer.playerFaction, to: faction, send: send, receive: receive
+        ) else { return "Scambio non disponibile." }
+        resourceStock = factionResourceStock[Renderer.playerFaction]
+        resourceBar?.needsDisplay = true
+        return "Accordo concluso: \(sendAmount) \(Renderer.resourceNames[sendKind]) per \(receiveAmount) \(Renderer.resourceNames[receiveKind])."
     }
 
     func factionCanPay(_ cost: [Int], faction: Int) -> Bool {
@@ -331,6 +622,55 @@ extension Renderer {
         }
     }
 
+    func tradeResources(from sender: Int, to receiver: Int, send: [Int], receive: [Int]) -> Bool {
+        guard sender != receiver, relation(between: sender, receiver).canTrade || relation(between: receiver, sender).canTrade else { return false }
+        if sender == Renderer.playerFaction || receiver == Renderer.playerFaction {
+            guard hasCompletedMarket() else { return false }
+        }
+        guard send.count == Renderer.resourceTypeCount, receive.count == Renderer.resourceTypeCount,
+              send.allSatisfy({ $0 >= 0 }), receive.allSatisfy({ $0 >= 0 }) else { return false }
+        guard factionCanPay(send, faction: sender), factionCanPay(receive, faction: receiver) else { return false }
+        for i in 0..<Renderer.resourceTypeCount {
+            guard factionResourceStock[sender][i] <= MultiplayerProtocol.maxResourceAmount - receive[i],
+                  factionResourceStock[receiver][i] <= MultiplayerProtocol.maxResourceAmount - send[i] else { return false }
+        }
+        payFactionCost(send, faction: sender)
+        payFactionCost(receive, faction: receiver)
+        for i in 0..<Renderer.resourceTypeCount {
+            factionResourceStock[sender][i] += receive[i]
+            factionResourceStock[receiver][i] += send[i]
+        }
+        return true
+    }
+
+    func updateEnemyTrade() {
+        for faction in activeEnemyFactions() {
+            ensureFaction(faction)
+            let stock = factionResourceStock[faction]
+            let shortage = zip(stock, [80, 60, 40, 20]).enumerated().filter { $0.element.0 < $0.element.1 }
+            let surplus  = zip(stock, [200, 200, 100, 60]).enumerated().filter { $0.element.0 > $0.element.1 }
+            guard !shortage.isEmpty, !surplus.isEmpty else { continue }
+            for partner in activeEnemyFactions() where partner != faction && relation(between: faction, partner).canTrade {
+                ensureFaction(partner)
+                let partnerStock = factionResourceStock[partner]
+                for s in shortage {
+                    for p in surplus {
+                        let needed = max(0, 80 - stock[s.offset])
+                        let available = max(0, partnerStock[s.offset] - 80)
+                        let amount = min(needed, available, 30)
+                        guard amount > 0 else { continue }
+                        let cost = Int(Float(amount) * 1.2)
+                        guard partnerStock[p.offset] >= cost else { continue }
+                        factionResourceStock[faction][s.offset] += amount
+                        factionResourceStock[partner][s.offset] -= amount
+                        factionResourceStock[partner][p.offset] += amount
+                        factionResourceStock[faction][p.offset] -= amount
+                    }
+                }
+            }
+        }
+    }
+
     func factionUsedPopulation(_ faction: Int) -> Int {
         liveUnitCount(faction: faction) + queuedPopulation(faction: faction)
     }
@@ -340,7 +680,9 @@ extension Renderer {
     }
 
     func queuedPopulation(faction: Int) -> Int {
-        buildings.reduce(0) { $0 + ($1.faction == faction && $1.health > 0 ? $1.productionQueue.count : 0) }
+        buildings.reduce(0) {
+            $0 + ($1.faction == faction && $1.health > 0 && $1.constructionProgress >= 1 ? $1.productionQueue.count : 0)
+        }
     }
 
     func unitCount(kind: Int, faction: Int) -> Int {
@@ -348,13 +690,15 @@ extension Renderer {
     }
 
     func buildingCount(kind: Int, faction: Int) -> Int {
-        buildings.reduce(0) { $0 + ($1.faction == faction && $1.health > 0 && $1.kind == kind ? 1 : 0) }
+        buildings.reduce(0) {
+            $0 + ($1.faction == faction && $1.health > 0 && $1.constructionProgress >= 1 && $1.kind == kind ? 1 : 0)
+        }
     }
 
     func enemyBuildAnchor(faction: Int, fallback: SIMD3<Float>) -> SIMD3<Float> {
         var total = SIMD3<Float>(0, 0, 0)
         var count: Float = 0
-        for building in buildings where building.faction == faction && building.health > 0 {
+        for building in buildings where building.faction == faction && building.health > 0 && building.constructionProgress >= 1 {
             total += building.position
             count += 1
         }
@@ -378,25 +722,6 @@ extension Renderer {
         return best
     }
 
-    func movingOrderBlockedCells() -> Set<Int> {
-        var blocked = blockedCells
-        for unit in units where unit.health > 0 && unit.garrisonedIn < 0 && unit.goal < 0 {
-            blocked.insert(Renderer.cellFor(unit.position))
-            if let next = unit.path.first { blocked.insert(Renderer.cellFor(next)) }
-        }
-        return blocked
-    }
-
-    func removeUnusedFlows() {
-        var active = Set<Int>()
-        for unit in units where unit.health > 0 && unit.garrisonedIn < 0 && unit.goal >= 0 {
-            active.insert(unit.order)
-        }
-        for order in Array(flows.keys) where !active.contains(order) {
-            flows[order] = nil
-        }
-    }
-
     func learnEnemyPolicy(from context: EnemyAIContext) {
         guard enemyAI.hasLastDecision else { return }
         let reward =
@@ -408,7 +733,7 @@ extension Renderer {
         guard abs(clampedReward) > 0.01 else { return }
 
         for i in 0..<EnemyAIState.featureCount {
-            let value = enemyAI.weights[enemyAI.lastAction][i] + Renderer.enemyLearningRate * clampedReward * enemyAI.lastFeatures[i]
+            let value = enemyAI.weights[enemyAI.lastAction][i] + aiDifficulty.learningRate * clampedReward * enemyAI.lastFeatures[i]
             enemyAI.weights[enemyAI.lastAction][i] = clamp(value, -2, 2)
         }
     }
@@ -418,6 +743,7 @@ extension Renderer {
         var bestScore = -Float.greatestFiniteMagnitude
         for i in playerUnits where units[i].kind == Renderer.workerKind {
             let enemyDistance = nearestDistance(from: units[i].position, to: enemies)
+            if enemyDistance > aiDifficulty.attackDistanceThreshold { continue }
             let buildingDistance = nearestLiveBuildingDistance(from: units[i].position, faction: units[i].faction)
             let allies = nearbyPlayerCount(around: units[i].position, range: 7)
             let score = buildingDistance * 0.05 - enemyDistance * 0.03 - Float(allies) * 0.18 + (1 - units[i].health) * 1.8
@@ -434,6 +760,7 @@ extension Renderer {
         var bestScore = -Float.greatestFiniteMagnitude
         for i in playerUnits {
             let enemyDistance = nearestDistance(from: units[i].position, to: enemies)
+            if enemyDistance > aiDifficulty.attackDistanceThreshold { continue }
             let allies = nearbyPlayerCount(around: units[i].position, range: 6)
             let kindBonus: Float = units[i].kind == Renderer.workerKind ? -0.30 : 0.35
             let score = kindBonus - enemyDistance * 0.035 - Float(allies) * 0.20 + (1 - units[i].health) * 2.0
@@ -450,6 +777,7 @@ extension Renderer {
         var bestScore = -Float.greatestFiniteMagnitude
         for i in buildings.indices where buildings[i].health > 0 && factionsAreHostile(buildings[i].faction, faction) {
             let enemyDistance = nearestDistance(from: buildings[i].position, to: enemies)
+            if enemyDistance > aiDifficulty.attackDistanceThreshold { continue }
             let kindBonus: Float = buildings[i].kind == 0 ? 0.25 : 0
             let score = kindBonus + (1 - buildings[i].health) * 1.6 - enemyDistance * 0.018
             if score > bestScore {
@@ -543,9 +871,11 @@ extension Renderer {
     }
 
     func enemyRallyPoint(faction: Int) -> SIMD3<Float> {
-        let offset = max(0, faction - Renderer.firstEnemyFaction) * 18
-        let x = min(Renderer.gridSize - 18, 142 + offset)
-        let z = max(18, 118 - offset)
+        let index = faction - Renderer.firstEnemyFaction
+        let corners: [(Int, Int)] = [(182, 182), (10, 182), (182, 10)]
+        let (cx, cz) = corners[max(0, min(corners.count - 1, index))]
+        let x = max(8, min(Renderer.gridSize - 8, cx))
+        let z = max(8, min(Renderer.gridSize - 8, cz))
         let rallyCell = Renderer.index(x: x, z: z)
         if let cell = nearestFreeCell(to: rallyCell, reserved: blockedCells) {
             return Renderer.cellCenter(cell)
