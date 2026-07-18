@@ -1381,11 +1381,11 @@ void drawDiplomacyBitmap(HDC dc, HBITMAP bitmap, int cell, int cellCount, const 
         target.top,
         std::max<LONG>(1, target.right - target.left),
         std::max<LONG>(1, target.bottom - target.top),
+        source,
         sourceWidth * cell,
         0,
         sourceWidth,
         info.bmHeight,
-        source,
         SRCCOPY
     );
     SelectObject(source, previous);
