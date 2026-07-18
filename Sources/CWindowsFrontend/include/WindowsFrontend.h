@@ -216,6 +216,9 @@ void mrts_frontend_set_scene(
     int32_t resourceCount
 );
 
+// Returns the number of valid animated unit meshes loaded across all LODs.
+int32_t mrts_frontend_animated_unit_mesh_count(MRTSFrontend *frontend);
+
 void mrts_frontend_render(MRTSFrontend *frontend);
 
 #ifdef __cplusplus

@@ -35,6 +35,9 @@ swift run -c release MiniRTSWindows
 # Launch single player directly
 swift run -c release MiniRTSWindows --single-player
 
+# Validate all packaged animated unit meshes and LODs
+swift run -c release MiniRTSWindows --verify-animated-assets
+
 # Host a cross-platform match
 swift run -c release MiniRTSWindows --host --port 7777
 

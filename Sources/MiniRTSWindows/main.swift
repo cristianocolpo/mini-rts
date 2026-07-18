@@ -177,8 +177,11 @@ func setFrontendTitle(_ frontend: OpaquePointer, _ title: String) {
 }
 
 func runWindowsGame() {
+    let verifiesAnimatedAssets = CommandLine.arguments == [
+        CommandLine.arguments[0], "--verify-animated-assets"
+    ]
     var directOptions: LaunchOptions?
-    if CommandLine.arguments.count > 1 {
+    if CommandLine.arguments.count > 1 && !verifiesAnimatedAssets {
         guard let options = LaunchOptions.parse(CommandLine.arguments) else {
             printUsage()
             return
@@ -189,6 +192,16 @@ func runWindowsGame() {
         mrts_frontend_create(1280, 800, $0)
     }) else {
         print("Frontend Windows non disponibile su questa piattaforma.")
+        return
+    }
+    if verifiesAnimatedAssets {
+        let loaded = mrts_frontend_animated_unit_mesh_count(frontend)
+        mrts_frontend_destroy(frontend)
+        guard loaded == 12 else {
+            print("Asset animati non validi: caricati \(loaded)/12 file .unitmesh")
+            exit(1)
+        }
+        print("Asset animati verificati: 12/12 file .unitmesh")
         return
     }
     let audio = mrts_windows_audio_create()

@@ -89,6 +89,10 @@ jobs:
         run: |
           $ErrorActionPreference = "Stop"
           $game = Join-Path $PWD "artifacts\MiniRTSWindows\MiniRTSWindows.exe"
+          & $game --verify-animated-assets
+          if ($LASTEXITCODE -ne 0) {
+            throw "Packaged animated asset verification failed with code $LASTEXITCODE."
+          }
           $stdout = Join-Path $env:RUNNER_TEMP "mini-rts-smoke.stdout.log"
           $stderr = Join-Path $env:RUNNER_TEMP "mini-rts-smoke.stderr.log"
           $process = Start-Process -FilePath $game -ArgumentList "--single-player" `

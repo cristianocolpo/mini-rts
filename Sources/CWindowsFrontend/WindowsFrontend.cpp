@@ -3060,6 +3060,21 @@ extern "C" void mrts_frontend_set_scene(
     invalidateMinimap(frontend);
 }
 
+extern "C" int32_t mrts_frontend_animated_unit_mesh_count(MRTSFrontend *frontend) {
+    if (frontend == nullptr) {
+        return 0;
+    }
+    int32_t count = 0;
+    for (int32_t lod = 0; lod < MRTSWindowsAssets::unitLODCount; ++lod) {
+        for (int32_t kind = 0; kind < MRTSWindowsAssets::unitMeshCount; ++kind) {
+            if (frontend->assets.animatedUnitMesh(kind, lod) != nullptr) {
+                ++count;
+            }
+        }
+    }
+    return count;
+}
+
 extern "C" void mrts_frontend_render(MRTSFrontend *frontend) {
     if (frontend == nullptr || frontend->renderTarget == nullptr || frontend->depthTarget == nullptr ||
         frontend->constantBuffer == nullptr || frontend->quitRequested) {
@@ -3228,6 +3243,10 @@ extern "C" void mrts_frontend_set_scene(
     const MRTSResourceVisual *,
     int32_t
 ) {}
+
+extern "C" int32_t mrts_frontend_animated_unit_mesh_count(MRTSFrontend *) {
+    return 0;
+}
 
 extern "C" void mrts_frontend_render(MRTSFrontend *) {}
 
