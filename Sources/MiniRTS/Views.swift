@@ -558,15 +558,20 @@ final class WorldLabelView: NSView {
         }
     }
     func drawEditorHelp(_ renderer: Renderer) {
-        let text = "Editor mappa  |  \(renderer.mapBrushName())  r\(renderer.mapBrushRadius)  |  1 Acqua  2 Alza  3 Giu  4 Rocce  5 Gomma  [ ] raggio  M esci"
+        let terrain = "Editor mappa  |  \(renderer.mapBrushName())  r\(renderer.mapBrushRadius)  |  1 Acqua  2 Alza  3 Giu  4 Rocce  5 Gomma"
+        let resources = "6 Campo  7 Foresta  8 Pietra  9 Argento  0 Allevamento  O Frutteto  P Pesci  |  [ ] raggio  M esci"
         let attrs = textStyle(.white)
-        let size = text.size(withAttributes: attrs)
-        let rect = NSRect(x: 16, y: bounds.height - 86, width: size.width + 18, height: 28)
+        let width = max(
+            terrain.size(withAttributes: attrs).width,
+            resources.size(withAttributes: attrs).width
+        )
+        let rect = NSRect(x: 16, y: bounds.height - 106, width: width + 18, height: 48)
         NSColor.black.withAlphaComponent(0.70).setFill()
         NSBezierPath(roundedRect: rect, xRadius: 7, yRadius: 7).fill()
         NSColor.systemYellow.setStroke()
         NSBezierPath(roundedRect: rect, xRadius: 7, yRadius: 7).stroke()
-        text.draw(at: NSPoint(x: rect.minX + 9, y: rect.minY + 7), withAttributes: attrs)
+        terrain.draw(at: NSPoint(x: rect.minX + 9, y: rect.minY + 26), withAttributes: attrs)
+        resources.draw(at: NSPoint(x: rect.minX + 9, y: rect.minY + 7), withAttributes: attrs)
     }
     func labelPoint(for position: SIMD3<Float>, height: Float, viewProjection: simd_float4x4) -> NSPoint {
         let p = position + SIMD3<Float>(0, height, 0)

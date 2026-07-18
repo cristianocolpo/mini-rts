@@ -52,7 +52,18 @@ final class Renderer: NSObject, MTKViewDelegate {
     static let mapBrushLower = 2
     static let mapBrushRock = 3
     static let mapBrushErase = 4
-    static let mapBrushNames = ["Acqua", "Alza", "Abbassa", "Rocce", "Gomma"]
+    static let mapBrushResourceStart = 5
+    static let mapBrushResourceField = 5
+    static let mapBrushResourceForest = 6
+    static let mapBrushResourceStone = 7
+    static let mapBrushResourceGold = 8
+    static let mapBrushResourceLivestock = 9
+    static let mapBrushResourceOrchard = 10
+    static let mapBrushResourceFish = 11
+    static let mapBrushNames = [
+        "Acqua", "Alza", "Abbassa", "Rocce", "Gomma",
+        "Campo", "Foresta", "Pietra", "Argento", "Allevamento", "Frutteto", "Pesci"
+    ]
     static let unitCount: Int = {
         let arguments = CommandLine.arguments
         return arguments.contains("--stress-test") || arguments.contains("--stress-test-strict") ? 480 : 5
@@ -341,7 +352,7 @@ final class Renderer: NSObject, MTKViewDelegate {
     let guiInstanceBuffers: [MTLBuffer]
     let obstacleCells: [Int]
     var buildingCells: [Int]
-    let resourceCells: [Int]
+    var resourceCells: [Int]
     var blockedCells: Set<Int>
     var pathBuffers: [MTLBuffer?] = Array(repeating: nil, count: Renderer.inFlightBuffers)
     var pathVertexCount = 0

@@ -30,6 +30,13 @@ extension Renderer {
         else if key == "3" { mapBrush = Renderer.mapBrushLower }
         else if key == "4" { mapBrush = Renderer.mapBrushRock }
         else if key == "5" { mapBrush = Renderer.mapBrushErase }
+        else if key == "6" { mapBrush = Renderer.mapBrushResourceField }
+        else if key == "7" { mapBrush = Renderer.mapBrushResourceForest }
+        else if key == "8" { mapBrush = Renderer.mapBrushResourceStone }
+        else if key == "9" { mapBrush = Renderer.mapBrushResourceGold }
+        else if key == "0" { mapBrush = Renderer.mapBrushResourceLivestock }
+        else if key == "o" { mapBrush = Renderer.mapBrushResourceOrchard }
+        else if key == "p" { mapBrush = Renderer.mapBrushResourceFish }
         else if key == "[" { mapBrushRadius = max(1, mapBrushRadius - 1) }
         else if key == "]" { mapBrushRadius = min(8, mapBrushRadius + 1) }
         else { return false }
@@ -44,6 +51,13 @@ extension Renderer {
         let ray = makeRay(from: point, in: size)
         guard let hit = rayHitsPlane(origin: ray.origin, direction: ray.direction) else { return }
         let center = Renderer.cellFor(hit)
+        if let style = editorResourceStyle() {
+            guard placeEditorResource(style: style, at: center) else { return }
+            finishMapEdit()
+            return
+        }
+        let resourcesChanged = mapBrush == Renderer.mapBrushErase
+            && removeEditorResources(around: center, radius: mapBrushRadius)
         let cx = Renderer.cellX(center)
         let cz = Renderer.cellZ(center)
         var changed = false
@@ -57,14 +71,93 @@ extension Renderer {
                 }
             }
         }
-        guard changed else { return }
+        guard changed || resourcesChanged else { return }
+        finishMapEdit()
+    }
+    func finishMapEdit() {
         terrainBufferDirty = true
         fogBufferDirty = true
         refreshBlockedCells()
         rebuildFlows()
         updatePathBuffer()
+        minimapTextureDirty = true
         minimap?.needsDisplay = true
         worldLabels?.needsDisplay = true
+    }
+    func editorResourceStyle() -> Int? {
+        let style = mapBrush - Renderer.mapBrushResourceStart
+        return (0..<Renderer.resourceStyleCount).contains(style) ? style : nil
+    }
+    func editorResourceKind(for style: Int) -> Int {
+        switch style {
+        case Renderer.resourceForest: return Renderer.wood
+        case Renderer.resourceStonePile: return Renderer.stone
+        case Renderer.resourceGoldPile: return Renderer.gold
+        default: return Renderer.food
+        }
+    }
+    func placeEditorResource(style: Int, at center: Int) -> Bool {
+        guard resourceNodes.count < Renderer.maxResourceCount else { return false }
+        let cells = Renderer.footprintCells(center: center, footprint: Renderer.resourceFootprint)
+        guard cells.count == Renderer.resourceFootprint * Renderer.resourceFootprint else { return false }
+        let occupied = Set(obstacleCells + buildingCells + resourceCells)
+        guard cells.allSatisfy({ !occupied.contains($0) }),
+              !units.contains(where: {
+                  $0.health > 0 && $0.garrisonedIn < 0 && cells.contains(Renderer.cellFor($0.position))
+              }),
+              !resourceNodes.contains(where: { cells.contains(Renderer.cellFor($0.position)) }) else {
+            return false
+        }
+        if style == Renderer.resourceFishShoal {
+            guard terrainWater[center] else { return false }
+        } else {
+            guard cells.allSatisfy({
+                !terrainWater[$0] && terrainHeights[$0] < Renderer.mountainBlockHeight
+                    && terrainObstacles[$0] == 0
+            }) else { return false }
+        }
+        var position = Renderer.cellCenter(center)
+        position.y = style == Renderer.resourceFishShoal ? 0 : terrainTileHeight(center)
+        resourceNodes.append(ResourceNode(
+            position: position,
+            amount: Renderer.resourceAmount,
+            kind: editorResourceKind(for: style),
+            style: style
+        ))
+        resourceCells = Renderer.makeResourceCells(resourceNodes)
+        return true
+    }
+    func removeEditorResources(around center: Int, radius: Int) -> Bool {
+        let centerX = Renderer.cellX(center)
+        let centerZ = Renderer.cellZ(center)
+        let radiusSquared = (radius + 1) * (radius + 1)
+        let removed = resourceNodes.indices.filter { index in
+            let cell = Renderer.cellFor(resourceNodes[index].position)
+            let dx = Renderer.cellX(cell) - centerX
+            let dz = Renderer.cellZ(cell) - centerZ
+            return dx * dx + dz * dz <= radiusSquared
+        }
+        guard !removed.isEmpty else { return false }
+        let removedSet = Set(removed)
+        for unit in units.indices where units[unit].resourceTarget >= 0 {
+            let target = units[unit].resourceTarget
+            if removedSet.contains(target) {
+                let carried = units[unit].carrying
+                let kind = units[unit].carryingKind
+                if carried > 0, resourceStock.indices.contains(kind) {
+                    resourceStock[kind] += carried
+                    factionResourceStock[Renderer.playerFaction][kind] = resourceStock[kind]
+                    matchLogger?.logResourceChange(kind: kind, delta: carried, value: resourceStock[kind])
+                    resourceBar?.needsDisplay = true
+                }
+                clearOrder(for: unit)
+            } else {
+                units[unit].resourceTarget -= removed.filter { $0 < target }.count
+            }
+        }
+        for index in removed.reversed() { resourceNodes.remove(at: index) }
+        resourceCells = Renderer.makeResourceCells(resourceNodes)
+        return true
     }
     func applyMapBrush(to cell: Int) -> Bool {
         guard terrainHeights.indices.contains(cell), !mapCellIsProtected(cell) else { return false }
@@ -95,6 +188,7 @@ extension Renderer {
     }
     func mapCellIsProtected(_ cell: Int) -> Bool {
         if buildingCells.contains(cell) || resourceCells.contains(cell) || obstacleCells.contains(cell) { return true }
+        if resourceNodes.contains(where: { Renderer.cellFor($0.position) == cell }) { return true }
         return units.contains { $0.health > 0 && $0.garrisonedIn < 0 && Renderer.cellFor($0.position) == cell }
     }
     func click(at point: NSPoint, in size: CGSize, toggle: Bool) {
