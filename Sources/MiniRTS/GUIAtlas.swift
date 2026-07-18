@@ -315,6 +315,16 @@ struct GUIAtlas {
         )
     }
 
+    static func technologyCardAspectRatio(_ technology: Int) -> CGFloat {
+        let clamped = max(0, min(Renderer.technologies.count - 1, technology))
+        let atlas = clamped / 6
+        guard technologyCardImages.indices.contains(atlas),
+              let image = technologyCardImages[atlas], image.size.height > 0 else { return 1 }
+        let cellWidth = image.size.width / 3
+        let cellHeight = image.size.height / 2
+        return cellWidth / cellHeight
+    }
+
     static func drawAtlasIcon(_ image: NSImage?, kind: Int, count: Int, in rect: NSRect, alpha: CGFloat) {
         guard let image else { return }
         let clamped = max(0, min(count - 1, kind))

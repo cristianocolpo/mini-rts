@@ -1019,7 +1019,8 @@ extension Renderer {
                 reserved = occupiedCells()
                 hasReserved = true
             }
-            if let base = basePosition(), sendWorker(i, near: base, resource: resource, returning: true, reserved: &reserved) {
+            if let dropOff = resourceDropOffPosition(near: units[i].position),
+               sendWorker(i, near: dropOff, resource: resource, returning: true, reserved: &reserved) {
                 changed = true
             } else {
                 clearOrder(for: i)
@@ -1030,6 +1031,18 @@ extension Renderer {
             minimap?.needsDisplay = true
         }
         return changed
+    }
+    func unitCell(_ unitCell: Int, touchesBuilding building: Int) -> Bool {
+        let footprint = Renderer.buildingFootprintCells(
+            kind: buildings[building].kind,
+            center: Renderer.cellFor(buildings[building].position),
+            yaw: buildings[building].rotationY
+        )
+        let unitX = Renderer.cellX(unitCell)
+        let unitZ = Renderer.cellZ(unitCell)
+        return footprint.contains {
+            abs(Renderer.cellX($0) - unitX) <= 1 && abs(Renderer.cellZ($0) - unitZ) <= 1
+        }
     }
     func finishWorkerTrip(_ i: Int, at cell: Int) -> Bool {
         let workBuilding = units[i].workBuilding
@@ -1046,12 +1059,13 @@ extension Renderer {
         if units[i].returningResource {
             let kind = units[i].carryingKind >= 0 ? units[i].carryingKind : resourceNodes[resource].kind
             if resourceStock.indices.contains(kind) {
-                let hasDepot = buildings.contains {
-                    $0.faction == Renderer.playerFaction && $0.kind == Renderer.depotKind &&
-                    $0.health > 0 && $0.constructionProgress >= 1
+                let deliveredToDepot = buildings.indices.contains {
+                    buildings[$0].faction == Renderer.playerFaction &&
+                        buildings[$0].kind == Renderer.depotKind && buildingIsComplete($0) &&
+                        unitCell(cell, touchesBuilding: $0)
                 }
                 let depotBonus: Float = technologyIsResearched(Renderer.technologyPortWarehouses) ? 0.40 : 0.25
-                let delivered = hasDepot
+                let delivered = deliveredToDepot
                     ? units[i].carrying + max(1, Int(Float(units[i].carrying) * depotBonus))
                     : units[i].carrying
                 resourceStock[kind] += delivered
@@ -1087,6 +1101,10 @@ extension Renderer {
     }
     func updateProduction(dt: Float) -> Bool {
         var changed = false
+        ensureContinuousProductionSlots()
+        for index in buildings.indices where buildings[index].productionQueue.isEmpty {
+            changed = queueContinuousUnitIfPossible(in: index) || changed
+        }
         for i in buildings.indices where buildingIsComplete(i) && !buildings[i].productionQueue.isEmpty {
             buildings[i].productionTimer -= dt
             if buildings[i].productionTimer > 0 { continue }
@@ -1099,6 +1117,7 @@ extension Renderer {
                 } else {
                     buildings[i].productionTimer = 0
                 }
+                changed = queueContinuousUnitIfPossible(in: i) || changed
             } else {
                 buildings[i].productionTimer = 0.5
             }

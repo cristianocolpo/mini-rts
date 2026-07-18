@@ -1058,6 +1058,56 @@ extension Renderer {
         unitSummary?.needsDisplay = true
         resourceBar?.needsDisplay = true
     }
+    func selectedBuildingContinuousProductionKind() -> Int {
+        guard let index = selectedBuildingIndex(),
+              continuousProductionKinds.indices.contains(index) else { return -1 }
+        return continuousProductionKinds[index]
+    }
+    func toggleSelectedBuildingContinuousProduction() {
+        guard let index = selectedBuildingIndex() else { return }
+        ensureContinuousProductionSlots()
+        if usesSharedGameplay {
+            guard continuousProductionKinds[index] >= 0 ||
+                    !buildings[index].productionQueue.isEmpty else { return }
+            submitGameplayCommand(MultiplayerCommand(kind: "continuousProduce", building: index))
+            return
+        }
+        if continuousProductionKinds[index] >= 0 {
+            continuousProductionKinds[index] = -1
+        } else if let kind = buildings[index].productionQueue.first,
+                  Renderer.buildingProduces[buildings[index].kind].contains(kind) {
+            continuousProductionKinds[index] = kind
+        }
+        unitSummary?.needsDisplay = true
+    }
+    func ensureContinuousProductionSlots() {
+        if continuousProductionKinds.count < buildings.count {
+            continuousProductionKinds += Array(
+                repeating: -1,
+                count: buildings.count - continuousProductionKinds.count
+            )
+        } else if continuousProductionKinds.count > buildings.count {
+            continuousProductionKinds.removeLast(continuousProductionKinds.count - buildings.count)
+        }
+    }
+    func queueContinuousUnitIfPossible(in building: Int) -> Bool {
+        guard continuousProductionKinds.indices.contains(building) else { return false }
+        let kind = continuousProductionKinds[building]
+        guard (0..<Renderer.unitTypeCount).contains(kind),
+              buildingIsComplete(building),
+              buildings[building].faction == Renderer.playerFaction,
+              buildings[building].productionQueue.count < Renderer.productionQueueLimit,
+              units.count < Renderer.maxUnitCount,
+              usedPopulation() < populationCap,
+              canPayUnit(kind) else { return false }
+        payUnit(kind)
+        buildings[building].productionQueue.append(kind)
+        if buildings[building].productionQueue.count == 1 {
+            buildings[building].productionTimer = unitBuildTime(kind, in: building)
+        }
+        resourceBar?.needsDisplay = true
+        return true
+    }
     func garrisonSelectedUnits(in buildingIndex: Int) -> Bool {
         guard buildings.indices.contains(buildingIndex), buildingIsComplete(buildingIndex) else { return false }
         let capacity = buildingCapacity(buildingIndex)
@@ -1175,8 +1225,14 @@ extension Renderer {
         unitSummary?.needsDisplay = true
         resourceBar?.needsDisplay = true
     }
-    func basePosition() -> SIMD3<Float>? {
-        buildings.first { !$0.enemy && $0.kind == 0 && $0.health > 0 && $0.constructionProgress >= 1 }?.position
+    func resourceDropOffPosition(near position: SIMD3<Float>) -> SIMD3<Float>? {
+        buildings.indices.filter {
+            buildings[$0].faction == Renderer.playerFaction && buildingIsComplete($0) &&
+                (buildings[$0].kind == 0 || buildings[$0].kind == Renderer.depotKind)
+        }.min {
+            simd_distance_squared(buildings[$0].position, position) <
+                simd_distance_squared(buildings[$1].position, position)
+        }.map { buildings[$0].position }
     }
     func assignSelectedWorkers(to resource: Int) -> Bool {
         guard resourceNodes.indices.contains(resource), resourceNodes[resource].amount > 0 else { return false }
@@ -1188,8 +1244,12 @@ extension Renderer {
         let emptyWorkers = workers.filter { units[$0].carrying == 0 }
         let loadedWorkers = workers.filter { units[$0].carrying > 0 }
         setWorkerGoals(emptyWorkers, near: resourceNodes[resource].position, resource: resource, returning: false, reserved: &reserved)
-        if let base = basePosition() {
-            setWorkerGoals(loadedWorkers, near: base, resource: resource, returning: true, reserved: &reserved)
+        for worker in loadedWorkers {
+            guard let dropOff = resourceDropOffPosition(near: units[worker].position) else { continue }
+            setWorkerGoals(
+                [worker], near: dropOff, resource: resource,
+                returning: true, reserved: &reserved
+            )
         }
         rebuildFlows()
         updatePathBuffer()

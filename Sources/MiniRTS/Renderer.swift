@@ -439,6 +439,7 @@ final class Renderer: NSObject, MTKViewDelegate {
     var friendlyLiveUnitIndices: [Int] = []
     var hostileLiveUnitIndices: [Int] = []
     var buildings: [Building]
+    var continuousProductionKinds: [Int] = []
     var resourceNodes: [ResourceNode]
     var resourceStock = Array(repeating: 0, count: Renderer.resourceTypeCount)
     var factionTeams = [0, 1, 1, 1]
@@ -448,6 +449,9 @@ final class Renderer: NSObject, MTKViewDelegate {
         [.hostile, .neutral, .allied, .neutral],
         [.hostile, .neutral, .neutral, .allied]
     ]
+    var factionMapKnowledge = Array(repeating: 0, count: MultiplayerProtocol.maxSnapshotFactions)
+    var tributeAgreements: [GameTributeAgreement] = []
+    var diplomacyMessage = "Scegli un interlocutore e prepara i termini dell'accordo."
     var factionResourceStock = [
         Array(repeating: 0, count: Renderer.resourceTypeCount),
         Renderer.enemyStartingResources

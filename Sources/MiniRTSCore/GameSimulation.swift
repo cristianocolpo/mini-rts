@@ -46,6 +46,13 @@ public enum MultiplayerSnapshotPrivacy {
         snapshot.visibilityWidth = GameRules.gridSize
         snapshot.visibilityHeight = GameRules.gridSize
         snapshot.visibility = visibility
+        for index in snapshot.factionMapKnowledge.indices where index != faction {
+            snapshot.factionMapKnowledge[index] = 0
+        }
+        snapshot.tributeAgreements = snapshot.tributeAgreements.filter {
+            $0.payer == faction || $0.recipient == faction
+        }
+        if faction != GameRules.playerFaction { snapshot.diplomacyMessage = "" }
         redactEconomy(in: &snapshot, forViewer: faction)
         cacheVisibleResources(
             in: snapshot,
@@ -97,6 +104,11 @@ public enum MultiplayerSnapshotPrivacy {
             }
             hiddenBuildings.insert(index)
             snapshot.buildings[index] = redactedBuildingState(forViewer: faction)
+        }
+        for index in snapshot.continuousProductionKinds.indices
+            where authority.buildings.indices.contains(index) &&
+                authority.buildings[index].faction != faction {
+            snapshot.continuousProductionKinds[index] = -1
         }
 
         let hiddenResources = redactUnobservedResources(
@@ -377,12 +389,16 @@ public final class GameSimulation {
     public private(set) var blockedCells: Set<Int>
     public private(set) var units: [GameUnit]
     public private(set) var buildings: [GameBuilding]
+    public private(set) var continuousProductionKinds: [Int]
     public private(set) var resourceNodes: [GameResourceNode]
     public private(set) var resourceStock: [Int]
     public private(set) var factionResourceStock: [[Int]]
     public private(set) var factionPopulationCaps: [Int]
     public private(set) var factionTeams: [Int]
     public private(set) var factionRelations: [[GameDiplomaticStatus]]
+    public private(set) var factionMapKnowledge: [Int]
+    public private(set) var tributeAgreements: [GameTributeAgreement]
+    public private(set) var diplomacyMessage: String
     public private(set) var unitUpgradeLevels: [Int]
     public private(set) var researchedTechnologies: Set<Int>
     public private(set) var activeTechnology: Int
@@ -437,6 +453,7 @@ public final class GameSimulation {
         blockedCells = world.blockedCells
         units = world.units
         buildings = world.buildings
+        continuousProductionKinds = Array(repeating: -1, count: world.buildings.count)
         resourceNodes = world.resources
         resourceStock = Array(startingResourceStock.prefix(GameRules.resourceTypeCount)).map {
             min(MultiplayerProtocol.maxResourceAmount, max(0, $0))
@@ -461,6 +478,9 @@ public final class GameSimulation {
         ]
         factionTeams = [0, 1, 1, 1]
         factionRelations = GameRules.defaultFactionRelations
+        factionMapKnowledge = Array(repeating: 0, count: MultiplayerProtocol.maxSnapshotFactions)
+        tributeAgreements = []
+        diplomacyMessage = "Scegli un interlocutore e prepara i termini dell'accordo."
         unitUpgradeLevels = Array(repeating: 1, count: GameRules.unitTypeCount)
         researchedTechnologies = []
         activeTechnology = -1
@@ -531,12 +551,16 @@ public final class GameSimulation {
                     constructionGroup: $0.constructionGroup
                 )
             },
+            continuousProductionKinds: continuousProductionKinds,
             resourceAmounts: resourceNodes.map(\.amount),
             resourceStock: resourceStock,
             factionResourceStock: factionResourceStock,
             factionPopulationCaps: factionPopulationCaps,
             factionTeams: factionTeams,
             factionRelations: factionRelations.map { $0.map(\.rawValue) },
+            factionMapKnowledge: factionMapKnowledge,
+            tributeAgreements: tributeAgreements,
+            diplomacyMessage: diplomacyMessage,
             unitUpgradeLevels: unitUpgradeLevels,
             populationCap: populationCap,
             resources: resourceNodes.map {
@@ -643,6 +667,11 @@ public final class GameSimulation {
                 constructionGroup: $0.constructionGroup
             )
         }
+        continuousProductionKinds = padded(
+            snapshot.continuousProductionKinds,
+            count: buildings.count,
+            fill: -1
+        )
         if snapshot.resources.isEmpty {
             for index in resourceNodes.indices where index < snapshot.resourceAmounts.count {
                 resourceNodes[index].amount = snapshot.resourceAmounts[index]
@@ -660,6 +689,9 @@ public final class GameSimulation {
         factionPopulationCaps = snapshot.factionPopulationCaps
         factionTeams = snapshot.factionTeams
         factionRelations = decodedRelations(snapshot.factionRelations)
+        factionMapKnowledge = padded(snapshot.factionMapKnowledge, count: MultiplayerProtocol.maxSnapshotFactions)
+        tributeAgreements = snapshot.tributeAgreements
+        diplomacyMessage = snapshot.diplomacyMessage
         unitUpgradeLevels = padded(snapshot.unitUpgradeLevels, count: GameRules.unitTypeCount, fill: 1)
         researchedTechnologies = Set(snapshot.researchedTechnologies.filter(GameRules.technologies.indices.contains))
         activeTechnology = GameRules.technologies.indices.contains(snapshot.activeTechnology) ? snapshot.activeTechnology : -1
@@ -745,6 +777,7 @@ public final class GameSimulation {
         updateProduction(dt: Self.fixedTick)
         updateTechnologyResearch(dt: Self.fixedTick)
         updateBuildingIncome(dt: Self.fixedTick)
+        updateRegularTributes()
         updateEnemyAI(dt: Self.fixedTick)
         let holding = updateCombat(dt: Self.fixedTick)
         acquireTargets()
@@ -797,10 +830,14 @@ public final class GameSimulation {
         case "assignFood": assignWorkers(command.units, toFoodBuilding: command.building)
         case "garrison": garrison(command.units, in: command.building)
         case "produce": queueUnit(command.unitKind, in: command.building)
+        case "continuousProduce": toggleContinuousProduction(in: command.building)
         case "unitUpgrade": upgradeUnit(command.unitKind, in: command.building)
         case "technology": researchTechnology(command.command, in: command.building)
         case "relation": setPlayerRelation(with: command.target, rawStatus: command.command)
         case "trade": tradeResources(with: command.target, values: command.units)
+        case "diplomacy": evaluateDiplomaticProposal(
+            with: command.target, desiredRelation: command.command, values: command.units
+        )
         case "upgrade": upgradeBuilding(command.building)
         case "cancelQueue": cancelProduction(in: command.building)
         case "eject": ejectGarrison(from: command.building)
@@ -815,6 +852,13 @@ public final class GameSimulation {
         ensureFaction(faction)
         factionRelations[GameRules.playerFaction][faction] = status
         factionRelations[faction][GameRules.playerFaction] = status
+        if status == .hostile {
+            tributeAgreements.removeAll {
+                ($0.payer == GameRules.playerFaction && $0.recipient == faction) ||
+                    ($0.payer == faction && $0.recipient == GameRules.playerFaction)
+            }
+            diplomacyMessage = "Guerra dichiarata a " + GameRules.factionProfiles[faction].name + ". I tributi sono cessati."
+        }
         for index in units.indices {
             units[index].enemy = factionsAreHostile(units[index].faction, GameRules.playerFaction)
             if units[index].attackTarget >= 0,
@@ -855,6 +899,141 @@ public final class GameSimulation {
         factionResourceStock[GameRules.playerFaction] = resourceStock
         factionResourceStock[faction][sendKind] += sendAmount
         factionResourceStock[faction][receiveKind] -= receiveAmount
+    }
+
+    private func evaluateDiplomaticProposal(
+        with faction: Int,
+        desiredRelation: Int,
+        values: [Int]
+    ) {
+        guard faction > GameRules.playerFaction,
+              faction < MultiplayerProtocol.maxSnapshotFactions,
+              values.count == 5 else { return }
+        let offerKind = values[0]
+        let offerAmount = values[1]
+        let requestKind = values[2]
+        let requestAmount = values[3]
+        let flags = values[4]
+        let validFlags = GameDiplomacyProposalFlag.offerMapInformation |
+            GameDiplomacyProposalFlag.requestMapInformation |
+            GameDiplomacyProposalFlag.offerRegularTribute |
+            GameDiplomacyProposalFlag.requestRegularTribute
+        guard flags > 0 || desiredRelation >= 0,
+              flags & ~validFlags == 0,
+              desiredRelation == -1 || desiredRelation == GameDiplomaticStatus.allied.rawValue ||
+                desiredRelation == GameDiplomaticStatus.neutral.rawValue else { return }
+        let offersTribute = flags & GameDiplomacyProposalFlag.offerRegularTribute != 0
+        let requestsTribute = flags & GameDiplomacyProposalFlag.requestRegularTribute != 0
+        if offersTribute || requestsTribute {
+            guard (0..<GameRules.resourceTypeCount).contains(offerKind),
+                  (0..<GameRules.resourceTypeCount).contains(requestKind),
+                  (!offersTribute || (10...500).contains(offerAmount)),
+                  (!requestsTribute || (10...500).contains(requestAmount)) else { return }
+        }
+        ensureFaction(faction)
+        guard !offersTribute || factionResourceStock[GameRules.playerFaction][offerKind] >= offerAmount,
+              !requestsTribute || factionResourceStock[faction][requestKind] >= requestAmount else {
+            diplomacyMessage = "La proposta è stata respinta: il tributo promesso non è sostenibile."
+            return
+        }
+
+        var score: Int
+        switch relation(between: GameRules.playerFaction, faction) {
+        case .allied: score = 80
+        case .neutral: score = 20
+        case .hostile: score = -60
+        }
+        if desiredRelation == GameDiplomaticStatus.allied.rawValue &&
+            relation(between: GameRules.playerFaction, faction) != .allied { score -= 90 }
+        if desiredRelation == GameDiplomaticStatus.neutral.rawValue &&
+            relation(between: GameRules.playerFaction, faction) == .hostile { score -= 45 }
+        if flags & GameDiplomacyProposalFlag.offerMapInformation != 0 { score += 80 }
+        if flags & GameDiplomacyProposalFlag.requestMapInformation != 0 { score -= 80 }
+        if offersTribute { score += tributeDiplomaticValue(kind: offerKind, amount: offerAmount) }
+        if requestsTribute { score -= tributeDiplomaticValue(kind: requestKind, amount: requestAmount) }
+
+        let name = GameRules.factionProfiles[faction].name
+        guard score >= 0 else {
+            diplomacyMessage = name + " rifiuta: le concessioni non compensano le richieste."
+            return
+        }
+        if let status = GameDiplomaticStatus(rawValue: desiredRelation) {
+            setPlayerRelation(with: faction, rawStatus: status.rawValue)
+        }
+        if flags & GameDiplomacyProposalFlag.offerMapInformation != 0 {
+            shareMapInformation(from: GameRules.playerFaction, with: faction)
+        }
+        if flags & GameDiplomacyProposalFlag.requestMapInformation != 0 {
+            shareMapInformation(from: faction, with: GameRules.playerFaction)
+        }
+        if offersTribute {
+            setTribute(from: GameRules.playerFaction, to: faction, kind: offerKind, amount: offerAmount)
+        }
+        if requestsTribute {
+            setTribute(from: faction, to: GameRules.playerFaction, kind: requestKind, amount: requestAmount)
+        }
+        diplomacyMessage = name + " accetta. Il nuovo accordo è in vigore."
+    }
+
+    private func tributeDiplomaticValue(kind: Int, amount: Int) -> Int {
+        let weights = [1, 1, 2, 3]
+        return amount * weights[kind] * 3 / 5
+    }
+
+    private func setTribute(from payer: Int, to recipient: Int, kind: Int, amount: Int) {
+        tributeAgreements.removeAll { $0.payer == payer && $0.recipient == recipient }
+        tributeAgreements.append(GameTributeAgreement(
+            payer: payer,
+            recipient: recipient,
+            resourceKind: kind,
+            amount: amount,
+            nextPaymentFrame: min(MultiplayerProtocol.maxFrame, frame + 3_600)
+        ))
+    }
+
+    private func updateRegularTributes() {
+        guard !tributeAgreements.isEmpty else { return }
+        for index in tributeAgreements.indices.reversed() {
+            let agreement = tributeAgreements[index]
+            guard frame >= agreement.nextPaymentFrame else { continue }
+            if relation(between: agreement.payer, agreement.recipient) == .hostile ||
+                relation(between: agreement.recipient, agreement.payer) == .hostile ||
+                factionResourceStock[agreement.payer][agreement.resourceKind] < agreement.amount {
+                tributeAgreements.remove(at: index)
+                if agreement.payer == GameRules.playerFaction || agreement.recipient == GameRules.playerFaction {
+                    diplomacyMessage = "Un tributo regolare è cessato per guerra o insolvenza."
+                }
+                continue
+            }
+            factionResourceStock[agreement.payer][agreement.resourceKind] -= agreement.amount
+            factionResourceStock[agreement.recipient][agreement.resourceKind] = min(
+                MultiplayerProtocol.maxResourceAmount,
+                factionResourceStock[agreement.recipient][agreement.resourceKind] + agreement.amount
+            )
+            tributeAgreements[index].nextPaymentFrame = min(
+                MultiplayerProtocol.maxFrame,
+                agreement.nextPaymentFrame + 3_600
+            )
+            resourceStock = factionResourceStock[GameRules.playerFaction]
+        }
+    }
+
+    private func shareMapInformation(from source: Int, with recipient: Int) {
+        guard visibilityByFaction.indices.contains(source),
+              visibilityByFaction.indices.contains(recipient) else { return }
+        refreshVisibility(for: source)
+        for cell in visibilityByFaction[source].indices
+            where visibilityByFaction[source][cell] != MultiplayerProtocol.visibilityUnseen {
+            visibilityByFaction[recipient][cell] = max(
+                visibilityByFaction[recipient][cell], MultiplayerProtocol.visibilityExplored
+            )
+        }
+        factionMapKnowledge[recipient] |= 1 << source
+        cacheObservedResourceAmounts(
+            for: recipient,
+            visibility: visibilityByFaction[recipient],
+            includeExplored: true
+        )
     }
 
     private func setGroupOrder(
@@ -996,7 +1175,7 @@ public final class GameSimulation {
     private func finishOrder(_ index: Int, at cell: Int) {
         if finishConstructionTrip(index, at: cell) { return }
         if finishGarrisonTrip(index) { return }
-        if finishGatheringTrip(index) { return }
+        if finishGatheringTrip(index, at: cell) { return }
         if finishFoodWorkTrip(index) { return }
         if units[index].patrolStart >= 0, units[index].patrolEnd >= 0 {
             let next = cell == units[index].patrolEnd
@@ -1380,7 +1559,9 @@ public final class GameSimulation {
         var reserved = occupiedCells(excluding: Set(workers))
         for worker in workers.sorted() {
             let returning = units[worker].carrying > 0
-            let target = returning ? basePosition() : resourceNodes[resource].position
+            let target = returning
+                ? resourceDropOffPosition(near: units[worker].position)
+                : resourceNodes[resource].position
             guard let target else { clearOrder(worker); continue }
             sendWorker(worker, near: target, resource: resource, returning: returning, reserved: &reserved)
         }
@@ -1425,26 +1606,33 @@ public final class GameSimulation {
             units[index].carrying = amount
             units[index].carryingKind = resourceNodes[resource].kind
             units[index].returningResource = true
-            guard let base = basePosition() else { clearOrder(index); continue }
+            guard let dropOff = resourceDropOffPosition(near: units[index].position) else {
+                clearOrder(index)
+                continue
+            }
             var reserved = occupiedCells(excluding: [index])
-            sendWorker(index, near: base, resource: resource, returning: true, reserved: &reserved)
+            sendWorker(
+                index, near: dropOff, resource: resource,
+                returning: true, reserved: &reserved
+            )
             flowsDirty = true
         }
     }
 
-    private func finishGatheringTrip(_ index: Int) -> Bool {
+    private func finishGatheringTrip(_ index: Int, at cell: Int) -> Bool {
         let resource = units[index].resourceTarget
         guard resource >= 0 else { return false }
         guard resourceNodes.indices.contains(resource) else { clearOrder(index); return true }
         if units[index].returningResource {
             let kind = units[index].carryingKind >= 0 ? units[index].carryingKind : resourceNodes[resource].kind
             if resourceStock.indices.contains(kind) {
-                let hasDepot = buildings.contains {
-                    $0.faction == GameRules.playerFaction && $0.kind == GameRules.depotKind
-                        && $0.health > 0 && $0.constructionProgress >= 1
+                let deliveredToDepot = buildings.indices.contains {
+                    buildings[$0].faction == GameRules.playerFaction &&
+                        buildings[$0].kind == GameRules.depotKind && buildingIsComplete($0) &&
+                        unitCell(cell, touchesBuilding: $0)
                 }
                 let depotBonus: Float = technologyIsResearched(GameRules.technologyPortWarehouses) ? 0.40 : 0.25
-                let delivered = hasDepot
+                let delivered = deliveredToDepot
                     ? units[index].carrying + max(1, Int(Float(units[index].carrying) * depotBonus))
                     : units[index].carrying
                 resourceStock[kind] += delivered
@@ -1585,6 +1773,10 @@ public final class GameSimulation {
     }
 
     private func updateProduction(dt: Float) {
+        ensureContinuousProductionSlots()
+        for building in buildings.indices where buildings[building].productionQueue.isEmpty {
+            queueContinuousUnitIfPossible(in: building)
+        }
         for building in buildings.indices where buildingIsComplete(building) && !buildings[building].productionQueue.isEmpty {
             buildings[building].productionTimer -= dt
             guard buildings[building].productionTimer <= 0 else { continue }
@@ -1596,9 +1788,51 @@ public final class GameSimulation {
                 } else {
                     buildings[building].productionTimer = 0
                 }
+                queueContinuousUnitIfPossible(in: building)
             } else {
                 buildings[building].productionTimer = 0.5
             }
+        }
+    }
+
+    private func toggleContinuousProduction(in building: Int) {
+        guard buildings.indices.contains(building),
+              buildings[building].faction == GameRules.playerFaction else { return }
+        ensureContinuousProductionSlots()
+        if continuousProductionKinds[building] >= 0 {
+            continuousProductionKinds[building] = -1
+            return
+        }
+        guard let kind = buildings[building].productionQueue.first,
+              GameRules.buildingProduces[buildings[building].kind].contains(kind) else { return }
+        continuousProductionKinds[building] = kind
+    }
+
+    private func ensureContinuousProductionSlots() {
+        if continuousProductionKinds.count < buildings.count {
+            continuousProductionKinds += Array(
+                repeating: -1,
+                count: buildings.count - continuousProductionKinds.count
+            )
+        } else if continuousProductionKinds.count > buildings.count {
+            continuousProductionKinds.removeLast(continuousProductionKinds.count - buildings.count)
+        }
+    }
+
+    private func queueContinuousUnitIfPossible(in building: Int) {
+        guard continuousProductionKinds.indices.contains(building) else { return }
+        let kind = continuousProductionKinds[building]
+        guard (0..<GameRules.unitTypeCount).contains(kind),
+              buildingIsComplete(building),
+              buildings[building].faction == GameRules.playerFaction,
+              buildings[building].productionQueue.count < GameRules.productionQueueLimit,
+              units.count < GameRules.maxUnitCount,
+              usedPopulation(faction: GameRules.playerFaction) < populationCap,
+              canPay(GameRules.unitCost[kind]) else { return }
+        pay(GameRules.unitCost[kind])
+        buildings[building].productionQueue.append(kind)
+        if buildings[building].productionQueue.count == 1 {
+            buildings[building].productionTimer = unitBuildTime(kind, in: building)
         }
     }
 
@@ -1790,11 +2024,14 @@ public final class GameSimulation {
         }
     }
 
-    private func basePosition() -> SIMD3<Float>? {
-        buildings.first {
-            $0.faction == GameRules.playerFaction && $0.kind == 0 && $0.health > 0
-                && $0.constructionProgress >= 1
-        }?.position
+    private func resourceDropOffPosition(near position: SIMD3<Float>) -> SIMD3<Float>? {
+        buildings.indices.filter {
+            buildings[$0].faction == GameRules.playerFaction && buildingIsComplete($0) &&
+                (buildings[$0].kind == 0 || buildings[$0].kind == GameRules.depotKind)
+        }.min {
+            squaredDistance(buildings[$0].position, position) <
+                squaredDistance(buildings[$1].position, position)
+        }.map { buildings[$0].position }
     }
 
     private func workerCapacity(for index: Int) -> Int {

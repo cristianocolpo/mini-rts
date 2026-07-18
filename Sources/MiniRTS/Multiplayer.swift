@@ -208,6 +208,8 @@ extension Renderer {
         case "produce":
             guard (0..<Renderer.unitTypeCount).contains(command.unitKind) else { return }
             withNetworkBuilding(command.building) { produceUnit(kind: command.unitKind) }
+        case "continuousProduce":
+            withNetworkBuilding(command.building) { toggleSelectedBuildingContinuousProduction() }
         case "upgrade":
             withNetworkBuilding(command.building) { upgradeSelectedBuilding() }
         case "unitUpgrade":
@@ -228,6 +230,21 @@ extension Renderer {
                 sendAmount: command.units[1],
                 receiveKind: command.units[2],
                 receiveAmount: command.units[3]
+            )
+        case "diplomacy":
+            guard command.units.count == 5 else { return }
+            let flags = command.units[4]
+            _ = proposeDiplomaticAgreement(
+                with: command.target,
+                desiredRelation: DiplomaticStatus(rawValue: command.command),
+                offerMap: flags & GameDiplomacyProposalFlag.offerMapInformation != 0,
+                requestMap: flags & GameDiplomacyProposalFlag.requestMapInformation != 0,
+                offerTribute: flags & GameDiplomacyProposalFlag.offerRegularTribute != 0,
+                requestTribute: flags & GameDiplomacyProposalFlag.requestRegularTribute != 0,
+                offerKind: command.units[0],
+                offerAmount: command.units[1],
+                requestKind: command.units[2],
+                requestAmount: command.units[3]
             )
         default:
             break
@@ -334,12 +351,16 @@ extension Renderer {
                     constructionGroup: building.constructionGroup
                 )
             },
+            continuousProductionKinds: continuousProductionKinds,
             resourceAmounts: resourceNodes.map(\.amount),
             resourceStock: resourceStock,
             factionResourceStock: factionResourceStock,
             factionPopulationCaps: factionPopulationCaps,
             factionTeams: factionTeams,
             factionRelations: factionRelations.map { $0.map(\.rawValue) },
+            factionMapKnowledge: factionMapKnowledge,
+            tributeAgreements: tributeAgreements,
+            diplomacyMessage: diplomacyMessage,
             unitUpgradeLevels: unitUpgradeLevels,
             populationCap: populationCap,
             resources: resourceNodes.map { resource in
@@ -426,6 +447,10 @@ extension Renderer {
             building.constructionGroup = state.constructionGroup
             return building
         }
+        continuousProductionKinds = Array((snapshot.continuousProductionKinds + Array(
+            repeating: -1,
+            count: max(0, buildings.count - snapshot.continuousProductionKinds.count)
+        )).prefix(buildings.count))
         if snapshot.resources.isEmpty {
             for i in resourceNodes.indices where i < snapshot.resourceAmounts.count {
                 resourceNodes[i].amount = snapshot.resourceAmounts[i]
@@ -462,6 +487,12 @@ extension Renderer {
             }
             factionRelations = relations
         }
+        factionMapKnowledge = Array((snapshot.factionMapKnowledge + Array(
+            repeating: 0,
+            count: max(0, MultiplayerProtocol.maxSnapshotFactions - snapshot.factionMapKnowledge.count)
+        )).prefix(MultiplayerProtocol.maxSnapshotFactions))
+        tributeAgreements = snapshot.tributeAgreements
+        diplomacyMessage = snapshot.diplomacyMessage
         for i in unitUpgradeLevels.indices where i < snapshot.unitUpgradeLevels.count {
             unitUpgradeLevels[i] = snapshot.unitUpgradeLevels[i]
         }

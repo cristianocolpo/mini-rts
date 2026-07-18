@@ -380,6 +380,13 @@ extension Renderer {
         ensureFaction(faction)
         factionRelations[Renderer.playerFaction][faction] = status
         factionRelations[faction][Renderer.playerFaction] = status
+        if status == .hostile {
+            tributeAgreements.removeAll {
+                ($0.payer == Renderer.playerFaction && $0.recipient == faction) ||
+                    ($0.payer == faction && $0.recipient == Renderer.playerFaction)
+            }
+            diplomacyMessage = "Guerra dichiarata a " + factionProfile(for: faction).name + ". I tributi sono cessati."
+        }
         for index in units.indices {
             units[index].enemy = isHostileToPlayer(units[index].faction)
             if units[index].faction != Renderer.playerFaction { units[index].selected = false }
@@ -393,6 +400,147 @@ extension Renderer {
         minimapTextureDirty = true
         minimap?.needsDisplay = true
         unitSummary?.needsDisplay = true
+    }
+
+    func proposeDiplomaticAgreement(
+        with faction: Int,
+        desiredRelation: DiplomaticStatus?,
+        offerMap: Bool,
+        requestMap: Bool,
+        offerTribute: Bool,
+        requestTribute: Bool,
+        offerKind: Int,
+        offerAmount: Int,
+        requestKind: Int,
+        requestAmount: Int
+    ) -> String {
+        var flags = 0
+        if offerMap { flags |= GameDiplomacyProposalFlag.offerMapInformation }
+        if requestMap { flags |= GameDiplomacyProposalFlag.requestMapInformation }
+        if offerTribute { flags |= GameDiplomacyProposalFlag.offerRegularTribute }
+        if requestTribute { flags |= GameDiplomacyProposalFlag.requestRegularTribute }
+        guard flags > 0 || desiredRelation != nil else { return "Aggiungi almeno un termine alla proposta." }
+        guard !offerTribute || (10...500).contains(offerAmount),
+              !requestTribute || (10...500).contains(requestAmount) else {
+            return "I tributi devono essere compresi tra 10 e 500 risorse."
+        }
+        if usesSharedGameplay {
+            submitGameplayCommand(MultiplayerCommand(
+                kind: "diplomacy",
+                units: [offerKind, offerAmount, requestKind, requestAmount, flags],
+                target: faction,
+                command: desiredRelation?.rawValue ?? -1
+            ))
+            return "Il messaggero è partito; attendi la risposta della fazione."
+        }
+        ensureFaction(faction)
+        guard !offerTribute || factionResourceStock[Renderer.playerFaction][offerKind] >= offerAmount,
+              !requestTribute || factionResourceStock[faction][requestKind] >= requestAmount else {
+            return "La proposta non è sostenibile con le risorse disponibili."
+        }
+        var score: Int
+        switch relation(between: Renderer.playerFaction, faction) {
+        case .allied: score = 80
+        case .neutral: score = 20
+        case .hostile: score = -60
+        }
+        if desiredRelation == .allied && relation(between: Renderer.playerFaction, faction) != .allied { score -= 90 }
+        if desiredRelation == .neutral && relation(between: Renderer.playerFaction, faction) == .hostile { score -= 45 }
+        if offerMap { score += 80 }
+        if requestMap { score -= 80 }
+        if offerTribute { score += tributeDiplomaticValue(kind: offerKind, amount: offerAmount) }
+        if requestTribute { score -= tributeDiplomaticValue(kind: requestKind, amount: requestAmount) }
+        let name = factionProfile(for: faction).name
+        guard score >= 0 else {
+            diplomacyMessage = name + " rifiuta: le concessioni non compensano le richieste."
+            return diplomacyMessage
+        }
+        if let desiredRelation { setPlayerRelation(with: faction, to: desiredRelation) }
+        if offerMap { shareMapInformation(from: Renderer.playerFaction, with: faction) }
+        if requestMap { shareMapInformation(from: faction, with: Renderer.playerFaction) }
+        if offerTribute { setTribute(from: Renderer.playerFaction, to: faction, kind: offerKind, amount: offerAmount) }
+        if requestTribute { setTribute(from: faction, to: Renderer.playerFaction, kind: requestKind, amount: requestAmount) }
+        diplomacyMessage = name + " accetta. Il nuovo accordo è in vigore."
+        return diplomacyMessage
+    }
+
+    func updateRegularTributes() -> Bool {
+        guard !tributeAgreements.isEmpty else { return false }
+        var changed = false
+        for index in tributeAgreements.indices.reversed() {
+            let agreement = tributeAgreements[index]
+            guard frameIndex >= agreement.nextPaymentFrame else { continue }
+            ensureFaction(max(agreement.payer, agreement.recipient))
+            if factionsAreHostile(agreement.payer, agreement.recipient) ||
+                factionResourceStock[agreement.payer][agreement.resourceKind] < agreement.amount {
+                tributeAgreements.remove(at: index)
+                diplomacyMessage = "Un tributo regolare è cessato per guerra o insolvenza."
+                changed = true
+                continue
+            }
+            factionResourceStock[agreement.payer][agreement.resourceKind] -= agreement.amount
+            factionResourceStock[agreement.recipient][agreement.resourceKind] += agreement.amount
+            tributeAgreements[index].nextPaymentFrame = agreement.nextPaymentFrame + 3_600
+            changed = true
+        }
+        if changed {
+            resourceStock = factionResourceStock[Renderer.playerFaction]
+            resourceBar?.needsDisplay = true
+        }
+        return changed
+    }
+
+    func activeTribute(from payer: Int, to recipient: Int) -> GameTributeAgreement? {
+        tributeAgreements.first { $0.payer == payer && $0.recipient == recipient }
+    }
+
+    func hasMapInformation(from source: Int, recipient: Int = Renderer.playerFaction) -> Bool {
+        factionMapKnowledge.indices.contains(recipient) && factionMapKnowledge[recipient] & (1 << source) != 0
+    }
+
+    private func tributeDiplomaticValue(kind: Int, amount: Int) -> Int {
+        let weights = [1, 1, 2, 3]
+        return amount * weights[kind] * 3 / 5
+    }
+
+    private func setTribute(from payer: Int, to recipient: Int, kind: Int, amount: Int) {
+        tributeAgreements.removeAll { $0.payer == payer && $0.recipient == recipient }
+        tributeAgreements.append(GameTributeAgreement(
+            payer: payer,
+            recipient: recipient,
+            resourceKind: kind,
+            amount: amount,
+            nextPaymentFrame: frameIndex + 3_600
+        ))
+    }
+
+    private func shareMapInformation(from source: Int, with recipient: Int) {
+        guard factionMapKnowledge.indices.contains(recipient) else { return }
+        factionMapKnowledge[recipient] |= 1 << source
+        guard recipient == Renderer.playerFaction else { return }
+        for unit in units where unit.health > 0 && unit.faction == source {
+            revealDiplomaticMap(around: unit.position, radius: Renderer.sightRadius)
+        }
+        for building in buildings where building.health > 0 && building.faction == source {
+            revealDiplomaticMap(around: building.position, radius: Renderer.buildingSightRadius)
+        }
+        fogBufferDirty = true
+        minimapTextureDirty = true
+        minimap?.needsDisplay = true
+    }
+
+    private func revealDiplomaticMap(around position: SIMD3<Float>, radius: Int) {
+        let center = Renderer.fogIndex(forCell: Renderer.cellFor(position))
+        let centerX = center % Renderer.fogTextureSize
+        let centerZ = center / Renderer.fogTextureSize
+        let fogRadius = max(1, radius / Renderer.fogTextureScale)
+        for z in max(0, centerZ - fogRadius)...min(Renderer.fogTextureSize - 1, centerZ + fogRadius) {
+            for x in max(0, centerX - fogRadius)...min(Renderer.fogTextureSize - 1, centerX + fogRadius) {
+                let dx = x - centerX
+                let dz = z - centerZ
+                if dx * dx + dz * dz <= fogRadius * fogRadius { markFogExplored(z * Renderer.fogTextureSize + x) }
+            }
+        }
     }
 
     func quickTrade(with faction: Int) -> String {

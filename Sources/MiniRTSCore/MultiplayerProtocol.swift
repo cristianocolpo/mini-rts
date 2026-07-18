@@ -32,6 +32,8 @@ public enum MultiplayerProtocol {
     public static let maxResourceAmount = 1_000_000_000
     public static let maxPopulation = 1_000_000
     public static let maxProductionTimer: Float = 3_600
+    public static let maxDiplomacyMessageBytes = 512
+    public static let maxTributeAgreements = 12
 }
 
 public enum MultiplayerRole: Sendable {
@@ -458,12 +460,16 @@ public struct MultiplayerSnapshot: Codable, Equatable, Sendable {
     public var frame: Int
     public var units: [MultiplayerUnitState]
     public var buildings: [MultiplayerBuildingState]
+    public var continuousProductionKinds: [Int]
     public var resourceAmounts: [Int]
     public var resourceStock: [Int]
     public var factionResourceStock: [[Int]]
     public var factionPopulationCaps: [Int]
     public var factionTeams: [Int]
     public var factionRelations: [[Int]]
+    public var factionMapKnowledge: [Int]
+    public var tributeAgreements: [GameTributeAgreement]
+    public var diplomacyMessage: String
     public var unitUpgradeLevels: [Int]
     public var populationCap: Int
     public var resources: [MultiplayerResourceState]
@@ -479,12 +485,16 @@ public struct MultiplayerSnapshot: Codable, Equatable, Sendable {
         frame: Int,
         units: [MultiplayerUnitState],
         buildings: [MultiplayerBuildingState],
+        continuousProductionKinds: [Int] = [],
         resourceAmounts: [Int],
         resourceStock: [Int],
         factionResourceStock: [[Int]],
         factionPopulationCaps: [Int],
         factionTeams: [Int],
         factionRelations: [[Int]] = [],
+        factionMapKnowledge: [Int] = [],
+        tributeAgreements: [GameTributeAgreement] = [],
+        diplomacyMessage: String = "",
         unitUpgradeLevels: [Int],
         populationCap: Int,
         resources: [MultiplayerResourceState] = [],
@@ -499,12 +509,16 @@ public struct MultiplayerSnapshot: Codable, Equatable, Sendable {
         self.frame = frame
         self.units = units
         self.buildings = buildings
+        self.continuousProductionKinds = continuousProductionKinds
         self.resourceAmounts = resourceAmounts
         self.resourceStock = resourceStock
         self.factionResourceStock = factionResourceStock
         self.factionPopulationCaps = factionPopulationCaps
         self.factionTeams = factionTeams
         self.factionRelations = factionRelations
+        self.factionMapKnowledge = factionMapKnowledge
+        self.tributeAgreements = tributeAgreements
+        self.diplomacyMessage = diplomacyMessage
         self.unitUpgradeLevels = unitUpgradeLevels
         self.populationCap = populationCap
         self.resources = resources
@@ -521,12 +535,16 @@ public struct MultiplayerSnapshot: Codable, Equatable, Sendable {
         case frame
         case units
         case buildings
+        case continuousProductionKinds
         case resourceAmounts
         case resourceStock
         case factionResourceStock
         case factionPopulationCaps
         case factionTeams
         case factionRelations
+        case factionMapKnowledge
+        case tributeAgreements
+        case diplomacyMessage
         case unitUpgradeLevels
         case populationCap
         case resources
@@ -544,12 +562,20 @@ public struct MultiplayerSnapshot: Codable, Equatable, Sendable {
         frame = try values.decode(Int.self, forKey: .frame)
         units = try values.decode([MultiplayerUnitState].self, forKey: .units)
         buildings = try values.decode([MultiplayerBuildingState].self, forKey: .buildings)
+        continuousProductionKinds = try values.decodeIfPresent(
+            [Int].self, forKey: .continuousProductionKinds
+        ) ?? []
         resourceAmounts = try values.decode([Int].self, forKey: .resourceAmounts)
         resourceStock = try values.decode([Int].self, forKey: .resourceStock)
         factionResourceStock = try values.decode([[Int]].self, forKey: .factionResourceStock)
         factionPopulationCaps = try values.decode([Int].self, forKey: .factionPopulationCaps)
         factionTeams = try values.decode([Int].self, forKey: .factionTeams)
         factionRelations = try values.decodeIfPresent([[Int]].self, forKey: .factionRelations) ?? []
+        factionMapKnowledge = try values.decodeIfPresent([Int].self, forKey: .factionMapKnowledge) ?? []
+        tributeAgreements = try values.decodeIfPresent(
+            [GameTributeAgreement].self, forKey: .tributeAgreements
+        ) ?? []
+        diplomacyMessage = try values.decodeIfPresent(String.self, forKey: .diplomacyMessage) ?? ""
         unitUpgradeLevels = try values.decode([Int].self, forKey: .unitUpgradeLevels)
         populationCap = try values.decode(Int.self, forKey: .populationCap)
         resources = try values.decodeIfPresent([MultiplayerResourceState].self, forKey: .resources) ?? []
@@ -570,6 +596,13 @@ public struct MultiplayerSnapshot: Codable, Equatable, Sendable {
         }
         if buildings.count > MultiplayerProtocol.maxSnapshotBuildings {
             return .tooManySnapshotBuildings(buildings.count)
+        }
+        if continuousProductionKinds.count > buildings.count ||
+            continuousProductionKinds.count > MultiplayerProtocol.maxSnapshotBuildings ||
+            continuousProductionKinds.contains(where: {
+                $0 < -1 || $0 >= MultiplayerProtocol.maxUnitKinds
+            }) {
+            return .invalidSnapshotValue("continuousProductionKinds")
         }
         if resources.count > MultiplayerProtocol.maxSnapshotResources {
             return .tooManySnapshotResources(resources.count)
@@ -603,6 +636,26 @@ public struct MultiplayerSnapshot: Codable, Equatable, Sendable {
         }
         if factionRelations.joined().contains(where: { !(0...2).contains($0) }) {
             return .invalidSnapshotValue("factionRelations")
+        }
+        if factionMapKnowledge.count > MultiplayerProtocol.maxSnapshotFactions ||
+            factionMapKnowledge.contains(where: { $0 < 0 || $0 >= (1 << MultiplayerProtocol.maxSnapshotFactions) }) {
+            return .invalidSnapshotValue("factionMapKnowledge")
+        }
+        if tributeAgreements.count > MultiplayerProtocol.maxTributeAgreements {
+            return .tooManySnapshotValues(field: "tributeAgreements", count: tributeAgreements.count)
+        }
+        if tributeAgreements.contains(where: {
+            !(0..<MultiplayerProtocol.maxSnapshotFactions).contains($0.payer) ||
+                !(0..<MultiplayerProtocol.maxSnapshotFactions).contains($0.recipient) ||
+                $0.payer == $0.recipient ||
+                !(0..<MultiplayerProtocol.maxResourceKinds).contains($0.resourceKind) ||
+                !(1...MultiplayerProtocol.maxResourceAmount).contains($0.amount) ||
+                !(0...MultiplayerProtocol.maxFrame).contains($0.nextPaymentFrame)
+        }) {
+            return .invalidSnapshotValue("tributeAgreements")
+        }
+        if diplomacyMessage.utf8.count > MultiplayerProtocol.maxDiplomacyMessageBytes {
+            return .stringTooLong(field: "diplomacyMessage", count: diplomacyMessage.utf8.count)
         }
         if unitUpgradeLevels.count > MultiplayerProtocol.maxUnitKinds {
             return .tooManySnapshotValues(field: "unitUpgradeLevels", count: unitUpgradeLevels.count)

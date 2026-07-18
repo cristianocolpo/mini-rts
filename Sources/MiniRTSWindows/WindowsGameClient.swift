@@ -429,6 +429,10 @@ final class WindowsGameClient {
             sendBuildingOrder("cancelQueue")
         case Int32(MRTS_ACTION_EJECT.rawValue):
             sendBuildingOrder("eject")
+        case Int32(MRTS_ACTION_CONTINUOUS_PRODUCTION.rawValue):
+            sendBuildingOrder("continuousProduce")
+        case Int32(MRTS_ACTION_TECHNOLOGY.rawValue):
+            sendBuildingOrder("technology", command: Int(event.argument))
         case Int32(MRTS_ACTION_DIPLOMACY_RELATION.rawValue):
             submit(MultiplayerCommand(
                 kind: "relation",
@@ -446,6 +450,18 @@ final class WindowsGameClient {
                 target: Int(event.faction)
             ))
             diplomacyMessage = "Proposta inviata: lo scambio sarà registrato nello stato condiviso."
+        case Int32(MRTS_ACTION_DIPLOMACY_PROPOSAL.rawValue):
+            submit(MultiplayerCommand(
+                kind: "diplomacy",
+                units: [
+                    Int(event.offerKind), Int(event.offerAmount),
+                    Int(event.requestKind), Int(event.requestAmount),
+                    Int(event.diplomacyFlags)
+                ],
+                target: Int(event.faction),
+                command: Int(event.relation)
+            ))
+            diplomacyMessage = "Il messaggero è partito; attendi la risposta della fazione."
         default:
             break
         }
@@ -468,10 +484,10 @@ final class WindowsGameClient {
         kind == GameRules.palisadeKind || kind == GameRules.wallKind
     }
 
-    func sendBuildingOrder(_ kind: String, unitKind: Int = -1) {
+    func sendBuildingOrder(_ kind: String, unitKind: Int = -1, command: Int = -1) {
         guard let selectedBuilding else { return }
         submit(MultiplayerCommand(
-            kind: kind, unitKind: unitKind, building: selectedBuilding
+            kind: kind, unitKind: unitKind, building: selectedBuilding, command: command
         ))
     }
 
@@ -613,6 +629,16 @@ final class WindowsGameClient {
         hud.populationCap = Int32(clamping: snapshot.populationCap)
         hud.elapsedSeconds = Int32(clamping: snapshot.frame / 60)
         hud.selectedCount = Int32(clamping: selectedUnits.count + (selectedBuilding == nil ? 0 : 1))
+        let technology: String
+        if GameRules.technologies.indices.contains(snapshot.activeTechnology) {
+            let definition = GameRules.technologies[snapshot.activeTechnology]
+            let progress = max(0, min(1, 1 - snapshot.technologyResearchRemaining / definition.researchSeconds))
+            hud.technologyProgressPercent = Int32((progress * 100).rounded())
+            technology = "Ricerca: " + definition.name
+        } else {
+            hud.technologyProgressPercent = -1
+            technology = ""
+        }
         let status = hudStatusText
         let network = session?.statusText ?? "Partita locale"
         let selection = selectionText(in: snapshot)
@@ -623,12 +649,14 @@ final class WindowsGameClient {
             network: network,
             selection: selection,
             message: message,
+            technology: technology,
             actions: actions
-        ) { statusPointer, networkPointer, selectionPointer, messagePointer, actionBuffer in
+        ) { statusPointer, networkPointer, selectionPointer, messagePointer, technologyPointer, actionBuffer in
             hud.statusUTF8 = statusPointer
             hud.networkUTF8 = networkPointer
             hud.selectionUTF8 = selectionPointer
             hud.messageUTF8 = messagePointer
+            hud.technologyNameUTF8 = technologyPointer
             hud.actions = actionBuffer.baseAddress
             hud.actionCount = Int32(actionBuffer.count)
             mrts_frontend_set_hud(frontend, &hud)
@@ -638,6 +666,7 @@ final class WindowsGameClient {
 
     func publishDiplomacy(from snapshot: MultiplayerSnapshot) {
         var diplomacy = MRTSDiplomacyState()
+        if !snapshot.diplomacyMessage.isEmpty { diplomacyMessage = snapshot.diplomacyMessage }
         diplomacy.marketAvailable = snapshot.buildings.contains {
             $0.faction == GameRules.playerFaction && $0.kind == GameRules.marketKind &&
                 $0.health > 0 && $0.constructionProgress >= 1
@@ -664,6 +693,34 @@ final class WindowsGameClient {
         withUnsafeMutableBytes(of: &diplomacy.partnerResources) { storage in
             let values = storage.bindMemory(to: Int32.self)
             for index in values.indices { values[index] = stocks[index] }
+        }
+        let knowledgeMask = snapshot.factionMapKnowledge.indices.contains(GameRules.playerFaction)
+            ? snapshot.factionMapKnowledge[GameRules.playerFaction] : 0
+        withUnsafeMutableBytes(of: &diplomacy.mapKnowledge) { storage in
+            let values = storage.bindMemory(to: Int32.self)
+            for faction in values.indices {
+                values[faction] = knowledgeMask & (1 << faction) != 0 ? 1 : 0
+            }
+        }
+        var incoming = Array(repeating: Int32(0), count: 8)
+        var outgoing = Array(repeating: Int32(0), count: 8)
+        for agreement in snapshot.tributeAgreements {
+            if agreement.recipient == GameRules.playerFaction && (1..<4).contains(agreement.payer) {
+                incoming[agreement.payer * 2] = Int32(agreement.resourceKind)
+                incoming[agreement.payer * 2 + 1] = Int32(clamping: agreement.amount)
+            }
+            if agreement.payer == GameRules.playerFaction && (1..<4).contains(agreement.recipient) {
+                outgoing[agreement.recipient * 2] = Int32(agreement.resourceKind)
+                outgoing[agreement.recipient * 2 + 1] = Int32(clamping: agreement.amount)
+            }
+        }
+        withUnsafeMutableBytes(of: &diplomacy.incomingTributes) { storage in
+            let values = storage.bindMemory(to: Int32.self)
+            for index in values.indices { values[index] = incoming[index] }
+        }
+        withUnsafeMutableBytes(of: &diplomacy.outgoingTributes) { storage in
+            let values = storage.bindMemory(to: Int32.self)
+            for index in values.indices { values[index] = outgoing[index] }
         }
         diplomacyMessage.withCString { message in
             diplomacy.messageUTF8 = message
@@ -779,6 +836,19 @@ final class WindowsGameClient {
         _ building: MultiplayerBuildingState,
         in snapshot: MultiplayerSnapshot
     ) -> [HUDActionDescriptor] {
+        if building.kind == GameRules.schoolKind {
+            return GameRules.technologies.indices.map { technology in
+                let active = snapshot.activeTechnology == technology
+                let completed = snapshot.researchedTechnologies.contains(technology)
+                let status = completed ? "Completata" : (active ? "In ricerca" : "Ricerca")
+                return hudAction(
+                    MRTS_ACTION_TECHNOLOGY,
+                    argument: technology,
+                    enabled: technologyCanResearch(technology, in: snapshot),
+                    label: status + " " + GameRules.technologies[technology].name
+                )
+            }
+        }
         guard GameRules.buildingProduces.indices.contains(building.kind) else { return [] }
         let kinds = GameRules.buildingProduces[building.kind]
         var actions: [HUDActionDescriptor] = []
@@ -824,6 +894,13 @@ final class WindowsGameClient {
             label: upgradeLabel
         ))
         actions.append(hudAction(
+            MRTS_ACTION_CONTINUOUS_PRODUCTION,
+            enabled: continuousKind(in: snapshot) >= 0 || !building.productionQueue.isEmpty,
+            label: continuousKind(in: snapshot) >= 0
+                ? "Continuo ON: " + unitName(continuousKind(in: snapshot))
+                : "Recluta continuamente"
+        ))
+        actions.append(hudAction(
             MRTS_ACTION_CANCEL_QUEUE,
             enabled: !building.productionQueue.isEmpty,
             label: "Annulla coda [C]"
@@ -834,6 +911,21 @@ final class WindowsGameClient {
             label: "Espelli guarnigione [E]"
         ))
         return Array(actions.prefix(16))
+    }
+
+    func continuousKind(in snapshot: MultiplayerSnapshot) -> Int {
+        guard let selectedBuilding,
+              snapshot.continuousProductionKinds.indices.contains(selectedBuilding) else { return -1 }
+        return snapshot.continuousProductionKinds[selectedBuilding]
+    }
+
+    func technologyCanResearch(_ technology: Int, in snapshot: MultiplayerSnapshot) -> Bool {
+        guard GameRules.technologies.indices.contains(technology),
+              snapshot.activeTechnology < 0,
+              !snapshot.researchedTechnologies.contains(technology) else { return false }
+        let definition = GameRules.technologies[technology]
+        return definition.prerequisites.allSatisfy(snapshot.researchedTechnologies.contains) &&
+            canAfford(definition.cost, in: snapshot)
     }
 
     func hudAction(

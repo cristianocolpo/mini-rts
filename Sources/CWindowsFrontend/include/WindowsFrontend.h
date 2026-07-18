@@ -42,6 +42,9 @@ typedef enum MRTSFrontendActionID {
     MRTS_ACTION_UNIT_UPGRADE = 10,
     MRTS_ACTION_DIPLOMACY_RELATION = 11,
     MRTS_ACTION_DIPLOMACY_TRADE = 12,
+    MRTS_ACTION_DIPLOMACY_PROPOSAL = 13,
+    MRTS_ACTION_CONTINUOUS_PRODUCTION = 14,
+    MRTS_ACTION_TECHNOLOGY = 15,
     MRTS_ACTION_NEW_GAME = 1001,
     MRTS_ACTION_HOST_GAME = 1002,
     MRTS_ACTION_JOIN_GAME = 1003,
@@ -68,6 +71,7 @@ typedef struct MRTSFrontendEvent {
     int32_t offerAmount;
     int32_t requestKind;
     int32_t requestAmount;
+    int32_t diplomacyFlags;
 } MRTSFrontendEvent;
 
 typedef struct MRTSMenuSettings {
@@ -90,10 +94,12 @@ typedef struct MRTSHUDState {
     int32_t populationCap;
     int32_t elapsedSeconds;
     int32_t selectedCount;
+    int32_t technologyProgressPercent;
     const char *statusUTF8;
     const char *networkUTF8;
     const char *selectionUTF8;
     const char *messageUTF8;
+    const char *technologyNameUTF8;
     const MRTSHUDAction *actions;
     int32_t actionCount;
 } MRTSHUDState;
@@ -103,6 +109,9 @@ typedef struct MRTSDiplomacyState {
     int32_t receiveRatePercent;
     int32_t relations[4];
     int32_t partnerResources[16];
+    int32_t mapKnowledge[4];
+    int32_t incomingTributes[8];
+    int32_t outgoingTributes[8];
     const char *messageUTF8;
 } MRTSDiplomacyState;
 

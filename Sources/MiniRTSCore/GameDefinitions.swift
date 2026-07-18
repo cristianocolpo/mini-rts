@@ -217,6 +217,35 @@ public enum GameDiplomaticStatus: Int, CaseIterable, Sendable {
     public var canTrade: Bool { self == .allied }
 }
 
+public enum GameDiplomacyProposalFlag {
+    public static let offerMapInformation = 1 << 0
+    public static let requestMapInformation = 1 << 1
+    public static let offerRegularTribute = 1 << 2
+    public static let requestRegularTribute = 1 << 3
+}
+
+public struct GameTributeAgreement: Codable, Equatable, Sendable {
+    public var payer: Int
+    public var recipient: Int
+    public var resourceKind: Int
+    public var amount: Int
+    public var nextPaymentFrame: Int
+
+    public init(
+        payer: Int,
+        recipient: Int,
+        resourceKind: Int,
+        amount: Int,
+        nextPaymentFrame: Int
+    ) {
+        self.payer = payer
+        self.recipient = recipient
+        self.resourceKind = resourceKind
+        self.amount = amount
+        self.nextPaymentFrame = nextPaymentFrame
+    }
+}
+
 public struct GameTechnologyDefinition: Sendable {
     public let name: String
     public let summary: String

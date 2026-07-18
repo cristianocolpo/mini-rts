@@ -28,8 +28,10 @@ func withHUDStrings<Result>(
     network: String,
     selection: String,
     message: String,
+    technology: String,
     actions: [HUDActionDescriptor],
     body: (
+        UnsafePointer<CChar>,
         UnsafePointer<CChar>,
         UnsafePointer<CChar>,
         UnsafePointer<CChar>,
@@ -41,14 +43,17 @@ func withHUDStrings<Result>(
         network.withCString { networkPointer in
             selection.withCString { selectionPointer in
                 message.withCString { messagePointer in
-                    withNativeHUDActions(actions) { actionBuffer in
-                        body(
-                            statusPointer,
-                            networkPointer,
-                            selectionPointer,
-                            messagePointer,
-                            actionBuffer
-                        )
+                    technology.withCString { technologyPointer in
+                        withNativeHUDActions(actions) { actionBuffer in
+                            body(
+                                statusPointer,
+                                networkPointer,
+                                selectionPointer,
+                                messagePointer,
+                                technologyPointer,
+                                actionBuffer
+                            )
+                        }
                     }
                 }
             }

@@ -24,6 +24,12 @@ func eq<T: Equatable>(_ got: T, _ expected: T, _ label: String) {
     print("FAIL \(label): got \(got), expected \(expected)")
 }
 
+func squaredDistance(_ lhs: SIMD3<Float>, _ rhs: SIMD3<Float>) -> Float {
+    let dx = lhs.x - rhs.x
+    let dz = lhs.z - rhs.z
+    return dx * dx + dz * dz
+}
+
 func testProtocolConstants() {
     eq(MultiplayerProtocol.version, 1, "protocol version")
     eq(MultiplayerProtocol.maxPayloadBytes, 1_000_000, "payload limit")
@@ -209,6 +215,7 @@ func testSnapshotEnvelopeRoundTripsEveryStateField() {
         frame: 42,
         units: [unit],
         buildings: [building],
+        continuousProductionKinds: [2],
         resourceAmounts: [100, 200],
         resourceStock: [10, 20, 30, 40],
         factionResourceStock: [[1, 2], [3, 4]],
@@ -240,11 +247,13 @@ func testSnapshotEnvelopeRoundTripsEveryStateField() {
         legacyObject.removeValue(forKey: "visibilityHeight")
         legacyObject.removeValue(forKey: "visibility")
         legacyObject.removeValue(forKey: "factionRelations")
+        legacyObject.removeValue(forKey: "continuousProductionKinds")
         let legacyData = try JSONSerialization.data(withJSONObject: legacyObject)
         let legacySnapshot = try JSONDecoder().decode(MultiplayerSnapshot.self, from: legacyData)
         eq(legacySnapshot.visibilityViewerFaction, -1, "legacy snapshot viewer default")
         eq(legacySnapshot.visibility, [], "legacy snapshot visibility default")
         eq(legacySnapshot.factionRelations, [], "legacy snapshot diplomacy default")
+        eq(legacySnapshot.continuousProductionKinds, [], "legacy continuous production default")
 
         var legacyUnitObject = try JSONSerialization.jsonObject(
             with: JSONEncoder().encode(unit)
@@ -922,6 +931,39 @@ func testSimulationGatheringLoop() {
     check("gathering snapshot remains valid", simulation.makeSnapshot().isValid)
 }
 
+func testWorkersUseNearbyDepotForResourceDelivery() {
+    var world = GameWorldBuilder.makeWorld(initialUnitCount: 1)
+    let resource = world.resources[0]
+    let depotX = resource.position.x < GameRules.terrainHalf - 12
+        ? resource.position.x + 8 : resource.position.x - 8
+    let depot = GameBuilding(
+        position: SIMD3<Float>(depotX, resource.position.y, resource.position.z),
+        kind: GameRules.depotKind
+    )
+    world.buildings.append(depot)
+    world.buildingCells = GameWorldBuilder.makeBuildingCells(world.buildings)
+    world.blockedCells = Set(world.obstacleCells)
+    world.blockedCells.formUnion(world.buildingCells)
+    world.blockedCells.formUnion(world.resourceCells)
+    world.units[0].position = resource.position + SIMD3<Float>(0, 0, 4)
+    world.units[0].carrying = 10
+    world.units[0].carryingKind = resource.kind
+
+    let simulation = GameSimulation(initialUnitCount: 1, initialWorld: world)
+    simulation.enemyAIEnabled = false
+    simulation.apply(MultiplayerCommand(kind: "gather", units: [0], target: 0))
+    simulation.step()
+
+    let goalPosition = GameWorldBuilder.cellCenter(simulation.units[0].goal)
+    let basePosition = world.buildings.first { $0.kind == 0 }?.position ?? .zero
+    check(
+        "loaded worker targets the nearby depot",
+        squaredDistance(goalPosition, depot.position) < squaredDistance(goalPosition, basePosition)
+    )
+    for _ in 0..<900 where simulation.resourceStock[resource.kind] == 0 { simulation.step() }
+    eq(simulation.resourceStock[resource.kind], 12, "depot receives delivery and applies its bonus")
+}
+
 func testFoodBuildingWorkerAssignmentProducesIncome() {
     let workerCell = GameWorldBuilder.index(x: 50, z: 96)
     let fieldCell = GameWorldBuilder.index(x: 60, z: 96)
@@ -1478,6 +1520,81 @@ func testDiplomacyAndMarketTradeAreAuthoritative() {
     eq(snapshot.factionResourceStock[1][1], 280, "partner pays requested resources")
 }
 
+func testDiplomaticProposalsMapInformationAndTributes() {
+    let simulation = GameSimulation(
+        initialUnitCount: 1,
+        startingResourceStock: [500, 500, 500, 500]
+    )
+    simulation.enemyAIEnabled = false
+
+    simulation.apply(MultiplayerCommand(
+        kind: "diplomacy",
+        units: [0, 50, 1, 40, 0],
+        target: 1,
+        command: GameDiplomaticStatus.allied.rawValue
+    ))
+    simulation.step()
+    eq(simulation.relation(between: 0, 1), .hostile, "unsupported alliance request is refused")
+
+    simulation.apply(MultiplayerCommand(
+        kind: "relation", target: 1, command: GameDiplomaticStatus.neutral.rawValue
+    ))
+    simulation.apply(MultiplayerCommand(
+        kind: "diplomacy",
+        units: [GameRules.gold, 50, GameRules.food, 10,
+                GameDiplomacyProposalFlag.offerRegularTribute],
+        target: 1,
+        command: GameDiplomaticStatus.allied.rawValue
+    ))
+    simulation.step()
+    eq(simulation.relation(between: 0, 1), .allied, "tribute supports an alliance proposal")
+    eq(simulation.tributeAgreements.count, 1, "accepted regular tribute is synchronized")
+
+    simulation.apply(MultiplayerCommand(
+        kind: "diplomacy",
+        units: [GameRules.food, 10, GameRules.wood, 10,
+                GameDiplomacyProposalFlag.requestMapInformation],
+        target: 1
+    ))
+    simulation.step()
+    check(
+        "accepted geographic information is retained",
+        simulation.factionMapKnowledge[0] & (1 << 1) != 0
+    )
+
+    for _ in 0..<3_600 { simulation.step() }
+    eq(simulation.resourceStock[GameRules.gold], 450, "regular tribute is paid every minute")
+    let snapshot = simulation.makeSnapshot()
+    eq(snapshot.tributeAgreements, simulation.tributeAgreements, "tribute appears in snapshot")
+    eq(snapshot.factionMapKnowledge, simulation.factionMapKnowledge, "map agreement appears in snapshot")
+
+    simulation.apply(MultiplayerCommand(
+        kind: "relation", target: 1, command: GameDiplomaticStatus.hostile.rawValue
+    ))
+    simulation.step()
+    check("war cancels regular tribute", simulation.tributeAgreements.isEmpty)
+}
+
+func testContinuousProductionRepeatsAndSynchronizes() {
+    let simulation = GameSimulation(
+        initialUnitCount: 1,
+        startingResourceStock: [500, 500, 500, 500]
+    )
+    simulation.enemyAIEnabled = false
+    simulation.apply(MultiplayerCommand(kind: "produce", unitKind: 0, building: 0))
+    simulation.apply(MultiplayerCommand(kind: "continuousProduce", building: 0))
+    simulation.step()
+    eq(simulation.continuousProductionKinds[0], 0, "continuous production remembers current unit")
+    eq(simulation.makeSnapshot().continuousProductionKinds[0], 0, "continuous production is synchronized")
+
+    for _ in 0..<70 { simulation.step() }
+    check("continuous production queues a replacement", !simulation.buildings[0].productionQueue.isEmpty)
+
+    simulation.apply(MultiplayerCommand(kind: "continuousProduce", building: 0))
+    simulation.step()
+    eq(simulation.continuousProductionKinds[0], -1, "continuous production can be disabled")
+}
+
 print("Running multiplayer protocol tests...")
 testProtocolConstants()
 testCommandInitializerKeepsLegacyDefaults()
@@ -1501,6 +1618,7 @@ testExploredResourceAmountStaysAtLastKnownValue()
 testReplicaAppliesAuthoritativeVisibility()
 testSimulationReplicaDoesNotAdvance()
 testSimulationGatheringLoop()
+testWorkersUseNearbyDepotForResourceDelivery()
 testFoodBuildingWorkerAssignmentProducesIncome()
 testDestroyedFoodBuildingReleasesAssignedWorkers()
 testLargeFormationCompletesSharedFlow()
@@ -1514,6 +1632,8 @@ testPlayerCommandsCannotControlEnemyUnits()
 testSimulationRejectsUnaffordableAndOutOfBoundsCommands()
 testSchoolTechnologyResearchRespectsPrerequisitesAndSnapshots()
 testDiplomacyAndMarketTradeAreAuthoritative()
+testDiplomaticProposalsMapInformationAndTributes()
+testContinuousProductionRepeatsAndSynchronizes()
 
 if failures == 0 {
     print("ALL OK")

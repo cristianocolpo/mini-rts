@@ -1072,6 +1072,7 @@ extension Renderer {
         sectionStart = profiler.start()
         let productionChanged = updateProduction(dt: dt)
         let buildingIncomeChanged = updateBuildingIncome(dt: dt)
+        let tributeChanged = updateRegularTributes()
         let technologyChanged = updateTechnologyResearch(dt: dt)
         profiler.stop("production", sectionStart)
         sectionStart = profiler.start()
@@ -1084,7 +1085,7 @@ extension Renderer {
         let idlePursuitChanged = acquireIdleTargets()
         profiler.stop("targetAcquire", sectionStart)
         if combat.died { fogBufferDirty = true }
-        if combat.died || workerChanged || constructionChanged || productionChanged || buildingIncomeChanged || technologyChanged || idlePursuitChanged {
+        if combat.died || workerChanged || constructionChanged || productionChanged || buildingIncomeChanged || tributeChanged || technologyChanged || idlePursuitChanged {
             sectionStart = profiler.start()
             rebuildFlows()
             profiler.stop("flow", sectionStart)

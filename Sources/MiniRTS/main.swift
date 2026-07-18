@@ -623,7 +623,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     func addUnitSummary(_ overlay: NSView, to view: NSView) {
         overlay.translatesAutoresizingMaskIntoConstraints = false
         view.addSubview(overlay)
-        NSLayoutConstraint.activate([overlay.leadingAnchor.constraint(equalTo: view.leadingAnchor, constant: 14), overlay.trailingAnchor.constraint(equalTo: view.trailingAnchor, constant: -14), overlay.bottomAnchor.constraint(equalTo: view.bottomAnchor, constant: -14), overlay.heightAnchor.constraint(equalToConstant: 300)])
+        NSLayoutConstraint.activate([overlay.leadingAnchor.constraint(equalTo: view.leadingAnchor, constant: 14), overlay.trailingAnchor.constraint(equalTo: view.trailingAnchor, constant: -14), overlay.bottomAnchor.constraint(equalTo: view.bottomAnchor, constant: -14), overlay.heightAnchor.constraint(equalToConstant: 220)])
     }
 
     func addMinimap(_ overlay: NSView, to view: NSView) {
