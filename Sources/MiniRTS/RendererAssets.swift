@@ -30,12 +30,123 @@ extension Renderer {
             Vertex(0, 1, 0, SIMD4<Float>(0, 1, 0, 1))
         ]
     }
-    static func makeTerrainTileMesh() -> [TexturedVertex] {
-        let h = cellSize * 0.50
-        return [
-            TexturedVertex(-h, 0, -h, 0, 0), TexturedVertex(h, 0, -h, 1, 0),
-            TexturedVertex(-h, 0, h, 0, 1), TexturedVertex(h, 0, h, 1, 1)
-        ]
+    static func makeTerrainIndices() -> [UInt32] {
+        var indices: [UInt32] = []
+        indices.reserveCapacity(gridSize * gridSize * 6)
+        let vertexGrid = UInt32(terrainVertexGridSize)
+        for z in 0..<gridSize {
+            for x in 0..<gridSize {
+                let i0 = UInt32(z) * vertexGrid + UInt32(x)
+                let i1 = i0 + 1
+                let i2 = i0 + vertexGrid
+                let i3 = i2 + 1
+                if (x + z).isMultiple(of: 2) {
+                    indices += [i0, i2, i1, i1, i2, i3]
+                } else {
+                    indices += [i0, i2, i3, i0, i3, i1]
+                }
+            }
+        }
+        return indices
+    }
+    static func terrainCellRenderHeight(_ cell: Int, heights: [Int], water: [Bool]) -> Float {
+        if water[cell] { return -0.30 - terrainWaterDepthFactor(cell, water: water) * 0.55 }
+        let height = heights[cell]
+        if height > 0 { return Float(min(terrainMaxHeight, height)) * terrainHeightScale }
+        if height < 0 { return -0.10 }
+        return 0
+    }
+    static func terrainWaterDepthFactor(_ cell: Int, water: [Bool]) -> Float {
+        let centerX = cellX(cell)
+        let centerZ = cellZ(cell)
+        for radius in 1...4 {
+            for z in max(0, centerZ - radius)...min(gridSize - 1, centerZ + radius) {
+                for x in max(0, centerX - radius)...min(gridSize - 1, centerX + radius) {
+                    if !water[index(x: x, z: z)] { return Float(radius - 1) / 3 }
+                }
+            }
+        }
+        return 1
+    }
+    static func makeTerrainVertexHeights(heights: [Int], water: [Bool]) -> [Float] {
+        let vertexGrid = terrainVertexGridSize
+        var cellHeights = Array(repeating: Float(0), count: cellCount)
+        for cell in 0..<cellCount {
+            cellHeights[cell] = terrainCellRenderHeight(cell, heights: heights, water: water)
+        }
+        var vertexHeights = Array(repeating: Float(0), count: vertexGrid * vertexGrid)
+        for vz in 0..<vertexGrid {
+            for vx in 0..<vertexGrid {
+                var total: Float = 0
+                var samples: Float = 0
+                for dz in -1...0 {
+                    for dx in -1...0 {
+                        let cx = vx + dx
+                        let cz = vz + dz
+                        guard cx >= 0, cx < gridSize, cz >= 0, cz < gridSize else { continue }
+                        total += cellHeights[index(x: cx, z: cz)]
+                        samples += 1
+                    }
+                }
+                vertexHeights[vz * vertexGrid + vx] = samples > 0 ? total / samples : 0
+            }
+        }
+        return vertexHeights
+    }
+    static func sampleVertexHeights(_ vertexHeights: [Float], x: Float, z: Float) -> Float {
+        let vertexGrid = terrainVertexGridSize
+        guard vertexHeights.count == vertexGrid * vertexGrid else { return 0 }
+        let limit = Float(gridSize) - 0.001
+        let gx = min(limit, max(0, (x + terrainHalf) / cellSize))
+        let gz = min(limit, max(0, (z + terrainHalf) / cellSize))
+        let ix = Int(gx)
+        let iz = Int(gz)
+        let fx = gx - Float(ix)
+        let fz = gz - Float(iz)
+        let h00 = vertexHeights[iz * vertexGrid + ix]
+        let h10 = vertexHeights[iz * vertexGrid + ix + 1]
+        let h01 = vertexHeights[(iz + 1) * vertexGrid + ix]
+        let h11 = vertexHeights[(iz + 1) * vertexGrid + ix + 1]
+        let bottom = h00 + (h10 - h00) * fx
+        let top = h01 + (h11 - h01) * fx
+        return bottom + (top - bottom) * fz
+    }
+    static func makeTerrainLayerTexture(device: MTLDevice, queue: MTLCommandQueue, atlas: MTLTexture) -> MTLTexture {
+        let tileSize = atlas.width / 4
+        let descriptor = MTLTextureDescriptor()
+        descriptor.textureType = .type2DArray
+        descriptor.pixelFormat = atlas.pixelFormat
+        descriptor.width = tileSize
+        descriptor.height = tileSize
+        descriptor.arrayLength = 16
+        descriptor.mipmapLevelCount = max(1, Int(log2(Float(tileSize))) + 1)
+        descriptor.usage = [.shaderRead, .renderTarget]
+        descriptor.storageMode = .private
+        guard let layers = device.makeTexture(descriptor: descriptor),
+              let commandBuffer = queue.makeCommandBuffer(),
+              let blit = commandBuffer.makeBlitCommandEncoder() else {
+            fatalError("Could not build the terrain layer texture")
+        }
+        layers.label = "Terrain layers"
+        for row in 0..<4 {
+            for col in 0..<4 {
+                blit.copy(
+                    from: atlas,
+                    sourceSlice: 0,
+                    sourceLevel: 0,
+                    sourceOrigin: MTLOrigin(x: col * tileSize, y: row * tileSize, z: 0),
+                    sourceSize: MTLSize(width: tileSize, height: tileSize, depth: 1),
+                    to: layers,
+                    destinationSlice: row * 4 + col,
+                    destinationLevel: 0,
+                    destinationOrigin: MTLOrigin(x: 0, y: 0, z: 0)
+                )
+            }
+        }
+        blit.generateMipmaps(for: layers)
+        blit.endEncoding()
+        commandBuffer.commit()
+        return layers
     }
     static func makeGrid() -> [Vertex] {
         let color = SIMD4<Float>(0.22, 0.32, 0.26, 1)
@@ -48,20 +159,6 @@ extension Renderer {
             vertices.append(Vertex(terrainHalf, 0.02, p, color))
         }
         return vertices
-    }
-    static func makeTerrainHeightMeshes() -> [[Vertex]] {
-        (1...terrainMaxHeight).map { level in
-            let height = Float(level) * terrainStep
-            return makeBox(halfX: cellSize * 0.49, halfZ: cellSize * 0.49, height: height, top: SIMD4<Float>(1, 1, 1, 1), side: SIMD4<Float>(0.64, 0.64, 0.64, 1))
-        }
-    }
-    static func makeTerrainLowMesh() -> [Vertex] {
-        let h = cellSize * 0.48
-        let color = SIMD4<Float>(0.42, 0.30, 0.18, 1)
-        return [
-            Vertex(-h, 0.035, -h, color), Vertex(h, 0.035, -h, color), Vertex(-h, 0.035, h, color),
-            Vertex(h, 0.035, -h, color), Vertex(h, 0.035, h, color), Vertex(-h, 0.035, h, color)
-        ]
     }
     static func makeWaterMesh() -> [Vertex] {
         let h = cellSize * 0.50
@@ -82,21 +179,60 @@ extension Renderer {
         }
         return vertices
     }
-    static func makeShadowMesh() -> [Vertex] {
-        let segments = 24
-        var vertices: [Vertex] = []
-        let center = SIMD4<Float>(0, 0, 0, 0.92)
-        let edge = SIMD4<Float>(0, 0, 0, 0)
-        for i in 0..<segments {
-            let a = Float(i) / Float(segments) * Float.pi * 2
-            let b = Float(i + 1) / Float(segments) * Float.pi * 2
-            vertices += [
-                Vertex(0, 0, 0, center),
-                Vertex(cos(a), 0, sin(a), edge),
-                Vertex(cos(b), 0, sin(b), edge)
-            ]
+    static func makeSkyDome() -> [Vertex] {
+        let radius: Float = 145
+        let segments = 32
+        let rings = 8
+        var v: [Vertex] = []
+        let topColor = SIMD4<Float>(0.22, 0.42, 0.74, 1)
+        let horizonColor = SIMD4<Float>(0.58, 0.72, 0.92, 1)
+        for ring in 0..<rings {
+            let t0 = Float(ring) / Float(rings)
+            let t1 = Float(ring + 1) / Float(rings)
+            let theta0 = t0 * Float.pi * 0.5
+            let theta1 = t1 * Float.pi * 0.5
+            let y0 = sin(theta0) * radius
+            let y1 = sin(theta1) * radius
+            let r0 = cos(theta0) * radius
+            let r1 = cos(theta1) * radius
+            let color = mix(horizonColor, topColor, t0)
+            let nextColor = mix(horizonColor, topColor, t1)
+            for seg in 0..<segments {
+                let phi0 = Float(seg) / Float(segments) * Float.pi * 2
+                let phi1 = Float(seg + 1) / Float(segments) * Float.pi * 2
+                let x0 = cos(phi0)
+                let z0 = sin(phi0)
+                let x1 = cos(phi1)
+                let z1 = sin(phi1)
+                let a = SIMD3<Float>(x0 * r0, y0, z0 * r0)
+                let b = SIMD3<Float>(x1 * r0, y0, z1 * r0)
+                let c = SIMD3<Float>(x0 * r1, y1, z0 * r1)
+                let d = SIMD3<Float>(x1 * r1, y1, z1 * r1)
+                appendTriangle(&v, a, c, b, color)
+                appendTriangle(&v, b, c, d, nextColor)
+            }
         }
-        return vertices
+        return v
+    }
+    static func makeGrassMesh() -> [Vertex] {
+        var v: [Vertex] = []
+        let green = SIMD4<Float>(0.28, 0.54, 0.18, 1)
+        func blade(x: Float, z: Float, half: Float, height: Float, leanX: Float, leanZ: Float) {
+            let base = SIMD3<Float>(x * half, 0.02, z * half)
+            let top = SIMD3<Float>(x * half + leanX, height, z * half + leanZ)
+            appendTriangle(&v, base, top, SIMD3<Float>(x * half - 0.01, height * 0.5, z * half), green)
+        }
+        blade(x: -1, z: 0, half: 0.06, height: 0.38, leanX: 0.03, leanZ: 0.02)
+        blade(x: 1, z: 0, half: 0.06, height: 0.42, leanX: -0.02, leanZ: -0.03)
+        blade(x: 0, z: -1, half: 0.05, height: 0.34, leanX: 0.01, leanZ: 0.04)
+        blade(x: 0, z: 1, half: 0.05, height: 0.36, leanX: -0.04, leanZ: -0.01)
+        blade(x: 0, z: 0, half: 0.04, height: 0.44, leanX: 0.0, leanZ: 0.0)
+        for i in v.indices {
+            var vert = v[i]
+            vert.normal = SIMD4<Float>(0, 1, 0, 1)
+            v[i] = vert
+        }
+        return v
     }
     static func makeMapObstacleMesh() -> [Vertex] {
         var v: [Vertex] = []

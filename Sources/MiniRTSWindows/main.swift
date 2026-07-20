@@ -6,6 +6,15 @@ enum LaunchMode {
     case singlePlayer
     case host
     case join(String)
+    case relayHost(server: String, roomCode: String)
+    case relayJoin(server: String, roomCode: String)
+
+    var isClient: Bool {
+        switch self {
+        case .join, .relayJoin: true
+        default: false
+        }
+    }
 }
 
 struct LaunchOptions {
@@ -18,6 +27,7 @@ struct LaunchOptions {
         var mode: LaunchMode = .singlePlayer
         var modeWasProvided = false
         var port: UInt16 = 7777
+        var relayRoomCode = ""
         var index = 1
         while index < arguments.count {
             switch arguments[index] {
@@ -37,6 +47,22 @@ struct LaunchOptions {
                 mode = .join(arguments[index + 1])
                 modeWasProvided = true
                 index += 2
+            case "--relay-host":
+                guard !modeWasProvided, index + 1 < arguments.count,
+                      !arguments[index + 1].isEmpty else { return nil }
+                mode = .relayHost(server: arguments[index + 1], roomCode: "")
+                modeWasProvided = true
+                index += 2
+            case "--relay-join":
+                guard !modeWasProvided, index + 1 < arguments.count,
+                      !arguments[index + 1].isEmpty else { return nil }
+                mode = .relayJoin(server: arguments[index + 1], roomCode: "")
+                modeWasProvided = true
+                index += 2
+            case "--room":
+                guard index + 1 < arguments.count else { return nil }
+                relayRoomCode = RelayProtocol.normalizedRoomCode(arguments[index + 1])
+                index += 2
             case "--port":
                 guard index + 1 < arguments.count,
                       let parsed = UInt16(arguments[index + 1]), parsed > 0 else { return nil }
@@ -47,6 +73,16 @@ struct LaunchOptions {
             }
         }
         guard modeWasProvided else { return nil }
+        switch mode {
+        case let .relayHost(server, _):
+            guard relayRoomCode.isEmpty || RelayProtocol.isValidRoomCode(relayRoomCode) else { return nil }
+            mode = .relayHost(server: server, roomCode: relayRoomCode)
+        case let .relayJoin(server, _):
+            guard RelayProtocol.isValidRoomCode(relayRoomCode) else { return nil }
+            mode = .relayJoin(server: server, roomCode: relayRoomCode)
+        default:
+            guard relayRoomCode.isEmpty else { return nil }
+        }
         return LaunchOptions(
             mode: mode,
             port: port,
@@ -72,6 +108,8 @@ func printUsage() {
     print("  MiniRTSWindows --single-player")
     print("  MiniRTSWindows --host [--port 7777]")
     print("  MiniRTSWindows --join HOST [--port 7777]")
+    print("  MiniRTSWindows --relay-host SERVER [--room CODICE] [--port 7777]")
+    print("  MiniRTSWindows --relay-join SERVER --room CODICE [--port 7777]")
     print("Mouse: click/riquadro selezione · RMB ordine · Shift+RMB attacco-movimento")
     print("A/P: attacco-movimento/pattuglia · S/H: stop/mantieni · frecce/Q/R/rotella: camera")
     print("F1-F12: costruisci · T: diplomazia/scambi · 1-4: produci · U/C/E: edificio")
@@ -123,6 +161,12 @@ func launchOptions(from actionID: Int32, frontend: OpaquePointer) -> LaunchOptio
         mode = .host
     case Int32(MRTS_ACTION_JOIN_GAME.rawValue):
         mode = .join(menuHost(from: &settings))
+    case Int32(MRTS_ACTION_HOST_INTERNET.rawValue):
+        let room = menuRoom(from: &settings)
+        mode = .relayHost(server: menuHost(from: &settings), roomCode: room)
+    case Int32(MRTS_ACTION_JOIN_INTERNET.rawValue):
+        let room = menuRoom(from: &settings)
+        mode = .relayJoin(server: menuHost(from: &settings), roomCode: room)
     default:
         return nil
     }
@@ -137,6 +181,14 @@ func launchOptions(from actionID: Int32, frontend: OpaquePointer) -> LaunchOptio
 func menuHost(from settings: inout MRTSMenuSettings) -> String {
     withUnsafePointer(to: &settings.hostUTF8) {
         $0.withMemoryRebound(to: CChar.self, capacity: 256) { String(cString: $0) }
+    }
+}
+
+func menuRoom(from settings: inout MRTSMenuSettings) -> String {
+    withUnsafePointer(to: &settings.roomUTF8) {
+        $0.withMemoryRebound(to: CChar.self, capacity: 16) {
+            RelayProtocol.normalizedRoomCode(String(cString: $0))
+        }
     }
 }
 
@@ -160,6 +212,26 @@ func createGameClient(
     case let .join(host):
         guard let client = MultiplayerSession.client(host: host, port: options.port) else {
             return .failure("Connessione non avviata per \(host):\(options.port)")
+        }
+        session = client
+        simulation = nil
+    case let .relayHost(server, roomCode):
+        guard let host = MultiplayerSession.relayHost(
+            server: server,
+            port: options.port,
+            roomCode: roomCode
+        ) else {
+            return .failure("Connessione al relay non avviata per \(server):\(options.port)")
+        }
+        session = host
+        simulation = GameSimulation(aiDifficulty: options.difficulty)
+    case let .relayJoin(server, roomCode):
+        guard let client = MultiplayerSession.relayClient(
+            server: server,
+            port: options.port,
+            roomCode: roomCode
+        ) else {
+            return .failure("Ingresso relay non avviato per la stanza \(roomCode)")
         }
         session = client
         simulation = nil

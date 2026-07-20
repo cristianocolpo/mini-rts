@@ -43,6 +43,12 @@ swift run -c release MiniRTSWindows --host --port 7777
 
 # Join a Windows or macOS host
 swift run -c release MiniRTSWindows --join 192.168.1.20 --port 7777
+
+# Host through a public relay (the room code is generated)
+swift run -c release MiniRTSWindows --relay-host relay.example.com --port 7777
+
+# Join the Internet room shown by the host
+swift run -c release MiniRTSWindows --relay-join relay.example.com --room ABCD2345 --port 7777
 ```
 
 ## Start the host on macOS
@@ -51,7 +57,7 @@ swift run -c release MiniRTSWindows --join 192.168.1.20 --port 7777
 swift run MiniRTS
 ```
 
-Choose **Host online** in the main menu, then join from Windows using the Mac's LAN IPv4 address. A Windows host can be joined in the same way. The host firewall must allow incoming UDP traffic on the selected port.
+Choose **Ospita LAN** in the main menu, then join from Windows using the Mac's LAN IPv4 address. A Windows host can be joined in the same way. The host firewall must allow incoming UDP traffic on the selected port. For different networks, run `MiniRTSRelay` on a public server and use the Internet buttons described in `RELAY.md`; the players do not need port forwarding.
 
 ## Windows controls
 
@@ -82,8 +88,8 @@ Choose **Host online** in the main menu, then join from Windows using the Mac's 
 ## Scope and remaining parity
 
 - Multiplayer is cooperative and host-authoritative: connected players share control of the player's faction.
-- Connection is LAN/direct IPv4. There is no public lobby, relay, account system, or NAT traversal yet.
-- Treat it as a trusted-LAN prototype: peers are not authenticated and traffic is not encrypted. Do not port-forward or expose UDP `7777` to the public Internet.
+- Direct connection remains available for LAN play. Internet rooms use the standalone public relay and an eight-character room code; there is no global lobby or account system.
+- Treat both transports as prototype networking: peers are not strongly authenticated and traffic is not encrypted. Do not port-forward the game host. Expose UDP `7777` only on the dedicated relay described in `RELAY.md`.
 - Full snapshots run at 10 Hz; remote motion is displayed with a 100 ms interpolation delay and no extrapolation. A compact binary/delta format remains a later optimization for very large stress-test matches.
 - Current Windows and macOS hosts use the same deterministic `MiniRTSCore` simulation and AI. The host platform no longer changes online rules.
 - Current hosts redact hidden enemy units, buildings, orders, garrisons, production, economy, and live changes to explored resources before transmission. A legacy host that sends no visibility map remains compatible and runs without client-side fog.
@@ -97,6 +103,7 @@ Run these on both macOS and Windows after changing the shared protocol:
 ```powershell
 swift run ProtocolTests
 swift build --product MiniRTSWindows
+swift build --product MiniRTSRelay
 ```
 
 `ProtocolTests` checks validation and JSON round-tripping, authoritative diplomacy and market-gated trade, deterministic world/simulation behavior, gathering and command rejection, plus a real ENet loopback handshake, reliable commands, a fragmented maximum-size snapshot, recovery/final snapshots, and the match-end message.

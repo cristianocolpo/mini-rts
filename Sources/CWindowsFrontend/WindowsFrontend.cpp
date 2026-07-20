@@ -1,4 +1,5 @@
 #include "WindowsFrontend.h"
+#include "SharedUILayout.h"
 
 #include <algorithm>
 #include <array>
@@ -53,10 +54,13 @@ enum ControlID : int32_t {
     kDifficultyCombo = 101,
     kHostEdit = 102,
     kPortEdit = 103,
+    kRoomEdit = 104,
     kNewGameButton = 110,
     kHostGameButton = 111,
     kJoinGameButton = 112,
     kQuitGameButton = 113,
+    kHostInternetButton = 114,
+    kJoinInternetButton = 115,
     kMatchMenuButton = 120,
     kMatchQuitButton = 121,
     kMinimapButton = 130,
@@ -178,10 +182,14 @@ struct MRTSFrontend {
     HWND hostEdit = nullptr;
     HWND portLabel = nullptr;
     HWND portEdit = nullptr;
+    HWND roomLabel = nullptr;
+    HWND roomEdit = nullptr;
     HWND newGameButton = nullptr;
     HWND hostGameButton = nullptr;
     HWND joinGameButton = nullptr;
     HWND quitGameButton = nullptr;
+    HWND hostInternetButton = nullptr;
+    HWND joinInternetButton = nullptr;
     HWND resourceBar = nullptr;
     HWND statusLine = nullptr;
     HWND selectionLine = nullptr;
@@ -198,6 +206,7 @@ struct MRTSFrontend {
     int32_t menuDifficulty = 1;
     int32_t menuPort = 7777;
     std::string menuHost = "127.0.0.1";
+    std::string menuRoom;
     std::array<int32_t, 4> hudResources{};
     int32_t hudPopulation = 0;
     int32_t hudPopulationCap = 0;
@@ -470,6 +479,16 @@ void moveControl(HWND control, int32_t x, int32_t y, int32_t width, int32_t heig
     }
 }
 
+void moveControl(HWND control, MRTSUIRect rect) {
+    moveControl(
+        control,
+        static_cast<int32_t>(rect.x),
+        static_cast<int32_t>(rect.y),
+        static_cast<int32_t>(rect.width),
+        static_cast<int32_t>(rect.height)
+    );
+}
+
 std::wstring joinedText(const std::wstring &first, const std::wstring &second) {
     if (first.empty()) {
         return second;
@@ -535,9 +554,13 @@ void refreshControlVisibility(MRTSFrontend *frontend) {
         frontend->hostEdit,
         frontend->portLabel,
         frontend->portEdit,
+        frontend->roomLabel,
+        frontend->roomEdit,
         frontend->newGameButton,
         frontend->hostGameButton,
         frontend->joinGameButton,
+        frontend->hostInternetButton,
+        frontend->joinInternetButton,
         frontend->quitGameButton
     };
     for (HWND control : menuControls) {
@@ -560,7 +583,7 @@ void refreshControlVisibility(MRTSFrontend *frontend) {
 void layoutMenu(MRTSFrontend *frontend, int32_t width, int32_t height) {
     int32_t menuWidth = std::min<int32_t>(480, width - 48);
     int32_t menuX = (width - menuWidth) / 2;
-    int32_t menuY = std::max<int32_t>(24, (height - 500) / 2);
+    int32_t menuY = std::max<int32_t>(18, (height - 570) / 2);
     int32_t labelWidth = 128;
     int32_t fieldX = menuX + labelWidth + 12;
     int32_t fieldWidth = menuWidth - labelWidth - 12;
@@ -573,51 +596,32 @@ void layoutMenu(MRTSFrontend *frontend, int32_t width, int32_t height) {
     moveControl(frontend->hostEdit, fieldX, menuY + 158, fieldWidth, 30);
     moveControl(frontend->portLabel, menuX, menuY + 204, labelWidth, 30);
     moveControl(frontend->portEdit, fieldX, menuY + 202, fieldWidth, 30);
+    moveControl(frontend->roomLabel, menuX, menuY + 248, labelWidth, 30);
+    moveControl(frontend->roomEdit, fieldX, menuY + 246, fieldWidth, 30);
     int32_t gap = 10;
     int32_t halfButton = (menuWidth - gap) / 2;
-    moveControl(frontend->newGameButton, menuX, menuY + 258, halfButton, 40);
-    moveControl(frontend->hostGameButton, menuX + halfButton + gap, menuY + 258, halfButton, 40);
-    moveControl(frontend->joinGameButton, menuX, menuY + 310, menuWidth, 40);
-    moveControl(frontend->quitGameButton, menuX, menuY + 374, menuWidth, 36);
+    moveControl(frontend->newGameButton, menuX, menuY + 300, menuWidth, 40);
+    moveControl(frontend->hostGameButton, menuX, menuY + 352, halfButton, 40);
+    moveControl(frontend->joinGameButton, menuX + halfButton + gap, menuY + 352, halfButton, 40);
+    moveControl(frontend->hostInternetButton, menuX, menuY + 404, halfButton, 40);
+    moveControl(frontend->joinInternetButton, menuX + halfButton + gap, menuY + 404, halfButton, 40);
+    moveControl(frontend->quitGameButton, menuX, menuY + 468, menuWidth, 36);
 }
 
 void layoutHUD(MRTSFrontend *frontend, int32_t width, int32_t height) {
-    moveControl(frontend->resourceBar, 10, 10, width - 20, 32);
-    moveControl(frontend->statusLine, 10, 48, width - 190, 28);
-    moveControl(frontend->diplomacyButton, width - 170, 48, 160, 28);
-    moveControl(frontend->technologyProgress, 10, 82, std::min<int32_t>(520, width - 20), 26);
-    constexpr int32_t columns = 4;
-    constexpr int32_t rows = 4;
-    constexpr int32_t buttonGap = 6;
-    constexpr int32_t buttonHeight = 34;
-    int32_t minimapSize = std::max<int32_t>(132, std::min<int32_t>(190, height / 4));
-    int32_t minimapX = width - minimapSize - 10;
-    int32_t minimapY = height - minimapSize - 12;
-    int32_t actionWidth = std::max<int32_t>(300, minimapX - 20);
-    int32_t buttonWidth = (actionWidth - buttonGap * (columns - 1)) / columns;
-    int32_t actionTop = height - rows * buttonHeight - (rows - 1) * buttonGap - 12;
-    moveControl(frontend->selectionLine, 10, actionTop - 36, actionWidth, 30);
-    moveControl(frontend->minimap, minimapX, minimapY, minimapSize, minimapSize);
+    moveControl(frontend->resourceBar, mrts_ui_game_resource_bar(width, height));
+    moveControl(frontend->statusLine, mrts_ui_game_status_line(width, height));
+    moveControl(frontend->diplomacyButton, mrts_ui_game_diplomacy_button(width, height));
+    moveControl(frontend->technologyProgress, mrts_ui_game_technology_progress(width, height));
+    moveControl(frontend->selectionLine, mrts_ui_game_selection_line(width, height));
+    moveControl(frontend->minimap, mrts_ui_game_minimap(width, height));
     for (int32_t index = 0; index < kMaximumHUDActions; ++index) {
-        int32_t row = index / columns;
-        int32_t column = index % columns;
         moveControl(
             frontend->hudButtons[static_cast<size_t>(index)],
-            10 + column * (buttonWidth + buttonGap),
-            actionTop + row * (buttonHeight + buttonGap),
-            buttonWidth,
-            buttonHeight
+            mrts_ui_game_action_button(width, height, index)
         );
     }
-    int32_t panelWidth = std::min<int32_t>(760, width - 30);
-    int32_t panelHeight = std::min<int32_t>(540, height - 50);
-    moveControl(
-        frontend->diplomacyPanel,
-        (width - panelWidth) / 2,
-        (height - panelHeight) / 2,
-        panelWidth,
-        panelHeight
-    );
+    moveControl(frontend->diplomacyPanel, mrts_ui_game_diplomacy_panel(width, height));
 }
 
 void layoutMatchEnd(MRTSFrontend *frontend, int32_t width, int32_t height) {
@@ -697,7 +701,7 @@ void createMenuControls(MRTSFrontend *frontend) {
     addComboItem(frontend->difficultyCombo, L"Difficile");
     addComboItem(frontend->difficultyCombo, L"Molto difficile");
     SendMessageW(frontend->difficultyCombo, CB_SETCURSEL, frontend->menuDifficulty, 0);
-    frontend->hostLabel = createChild(frontend, 0, L"STATIC", L"Host", SS_LEFT | SS_CENTERIMAGE, 0);
+    frontend->hostLabel = createChild(frontend, 0, L"STATIC", L"Host / relay", SS_LEFT | SS_CENTERIMAGE, 0);
     frontend->hostEdit = createChild(
         frontend,
         WS_EX_CLIENTEDGE,
@@ -717,10 +721,22 @@ void createMenuControls(MRTSFrontend *frontend) {
         kPortEdit
     );
     SendMessageW(frontend->portEdit, EM_SETLIMITTEXT, 5, 0);
-    frontend->newGameButton = createChild(frontend, 0, L"BUTTON", L"Nuova partita", WS_TABSTOP | BS_PUSHBUTTON, kNewGameButton);
-    frontend->hostGameButton = createChild(frontend, 0, L"BUTTON", L"Ospita", WS_TABSTOP | BS_PUSHBUTTON, kHostGameButton);
-    frontend->joinGameButton = createChild(frontend, 0, L"BUTTON", L"Entra", WS_TABSTOP | BS_DEFPUSHBUTTON, kJoinGameButton);
-    frontend->quitGameButton = createChild(frontend, 0, L"BUTTON", L"Esci", WS_TABSTOP | BS_PUSHBUTTON, kQuitGameButton);
+    frontend->roomLabel = createChild(frontend, 0, L"STATIC", L"Codice stanza", SS_LEFT | SS_CENTERIMAGE, 0);
+    frontend->roomEdit = createChild(
+        frontend,
+        WS_EX_CLIENTEDGE,
+        L"EDIT",
+        L"",
+        WS_TABSTOP | ES_AUTOHSCROLL | ES_UPPERCASE,
+        kRoomEdit
+    );
+    SendMessageW(frontend->roomEdit, EM_SETLIMITTEXT, 12, 0);
+    frontend->newGameButton = createChild(frontend, 0, L"BUTTON", L"NUOVA PARTITA", WS_TABSTOP | BS_OWNERDRAW, kNewGameButton);
+    frontend->hostGameButton = createChild(frontend, 0, L"BUTTON", L"Ospita LAN", WS_TABSTOP | BS_OWNERDRAW, kHostGameButton);
+    frontend->joinGameButton = createChild(frontend, 0, L"BUTTON", L"Entra LAN", WS_TABSTOP | BS_OWNERDRAW, kJoinGameButton);
+    frontend->hostInternetButton = createChild(frontend, 0, L"BUTTON", L"Ospita Internet", WS_TABSTOP | BS_OWNERDRAW, kHostInternetButton);
+    frontend->joinInternetButton = createChild(frontend, 0, L"BUTTON", L"Entra Internet", WS_TABSTOP | BS_OWNERDRAW, kJoinInternetButton);
+    frontend->quitGameButton = createChild(frontend, 0, L"BUTTON", L"Esci", WS_TABSTOP | BS_OWNERDRAW, kQuitGameButton);
 }
 
 void createHUDControls(MRTSFrontend *frontend) {
@@ -740,7 +756,7 @@ void createHUDControls(MRTSFrontend *frontend) {
         0,
         L"BUTTON",
         L"Diplomazia [T]",
-        WS_TABSTOP | BS_PUSHBUTTON,
+        WS_TABSTOP | BS_OWNERDRAW,
         kDiplomacyButton
     );
     frontend->diplomacyPanel = createChild(
@@ -765,7 +781,7 @@ void createHUDControls(MRTSFrontend *frontend) {
             0,
             L"BUTTON",
             L"",
-            WS_TABSTOP | BS_PUSHBUTTON,
+            WS_TABSTOP | BS_OWNERDRAW,
             kHUDButtonBase + index
         );
     }
@@ -774,8 +790,8 @@ void createHUDControls(MRTSFrontend *frontend) {
 void createMatchEndControls(MRTSFrontend *frontend) {
     frontend->matchTitle = createChild(frontend, 0, L"STATIC", L"PARTITA CONCLUSA", SS_CENTER | SS_CENTERIMAGE, 0);
     frontend->matchMessage = createChild(frontend, WS_EX_CLIENTEDGE, L"STATIC", L"", SS_CENTER | SS_CENTERIMAGE, 0);
-    frontend->matchMenuButton = createChild(frontend, 0, L"BUTTON", L"Menu principale", WS_TABSTOP | BS_PUSHBUTTON, kMatchMenuButton);
-    frontend->matchQuitButton = createChild(frontend, 0, L"BUTTON", L"Esci", WS_TABSTOP | BS_PUSHBUTTON, kMatchQuitButton);
+    frontend->matchMenuButton = createChild(frontend, 0, L"BUTTON", L"Menu principale", WS_TABSTOP | BS_OWNERDRAW, kMatchMenuButton);
+    frontend->matchQuitButton = createChild(frontend, 0, L"BUTTON", L"Esci", WS_TABSTOP | BS_OWNERDRAW, kMatchQuitButton);
 }
 
 void createControls(MRTSFrontend *frontend) {
@@ -796,11 +812,11 @@ void releaseControls(MRTSFrontend *frontend) {
     frontend->ownsUIFont = false;
 }
 
-std::wstring trimmedHost(HWND edit) {
+std::wstring trimmedMenuText(HWND edit, const wchar_t *fallback, int32_t maximumLength) {
     if (edit == nullptr || IsWindow(edit) == FALSE) {
-        return L"127.0.0.1";
+        return fallback;
     }
-    int32_t length = std::max<int32_t>(0, std::min<int32_t>(255, GetWindowTextLengthW(edit)));
+    int32_t length = std::max<int32_t>(0, std::min<int32_t>(maximumLength, GetWindowTextLengthW(edit)));
     std::vector<wchar_t> buffer(static_cast<size_t>(length) + 1, L'\0');
     GetWindowTextW(edit, buffer.data(), length + 1);
     std::wstring host(buffer.data());
@@ -820,7 +836,11 @@ std::wstring trimmedHost(HWND edit) {
             break;
         }
     }
-    return valid ? host : L"127.0.0.1";
+    return valid ? host : fallback;
+}
+
+std::wstring trimmedHost(HWND edit) {
+    return trimmedMenuText(edit, L"127.0.0.1", 255);
 }
 
 int32_t readPort(HWND edit, int32_t fallback) {
@@ -859,6 +879,7 @@ void captureMenuSettings(MRTSFrontend *frontend) {
     if (frontend->menuHost.empty()) {
         frontend->menuHost = "127.0.0.1";
     }
+    frontend->menuRoom = utf8Text(trimmedMenuText(frontend->roomEdit, L"", 12), 12);
     std::wstring normalizedHost = wideText(frontend->menuHost.c_str(), L"127.0.0.1", 255);
     std::wstring normalizedPort = std::to_wstring(frontend->menuPort);
     if (frontend->hostEdit != nullptr) {
@@ -866,6 +887,9 @@ void captureMenuSettings(MRTSFrontend *frontend) {
     }
     if (frontend->portEdit != nullptr) {
         SetWindowTextW(frontend->portEdit, normalizedPort.c_str());
+    }
+    if (frontend->roomEdit != nullptr) {
+        SetWindowTextW(frontend->roomEdit, wideText(frontend->menuRoom.c_str(), L"", 12).c_str());
     }
 }
 
@@ -1359,6 +1383,16 @@ RECT diplomacyRect(const RECT &bounds, int left, int top, int right, int bottom)
     };
 }
 
+RECT diplomacyRect(const RECT &bounds, MRTSUIRect rect) {
+    return diplomacyRect(
+        bounds,
+        static_cast<int>(rect.x),
+        static_cast<int>(rect.y),
+        static_cast<int>(rect.x + rect.width),
+        static_cast<int>(rect.y + rect.height)
+    );
+}
+
 bool diplomacyContains(const RECT &bounds, const POINT &point) {
     return point.x >= bounds.left && point.x < bounds.right &&
         point.y >= bounds.top && point.y < bounds.bottom;
@@ -1395,6 +1429,48 @@ void drawDiplomacyText(
     SetTextColor(dc, color);
     SetBkMode(dc, TRANSPARENT);
     DrawTextW(dc, text.c_str(), static_cast<int>(text.size()), &bounds, format | DT_END_ELLIPSIS);
+}
+
+bool isThemedButton(int32_t identifier) {
+    bool menu = identifier >= kNewGameButton && identifier <= kJoinInternetButton;
+    bool matchEnd = identifier == kMatchMenuButton || identifier == kMatchQuitButton;
+    bool hud = identifier == kDiplomacyButton ||
+        (identifier >= kHUDButtonBase && identifier < kHUDButtonBase + kMaximumHUDActions);
+    return menu || matchEnd || hud;
+}
+
+void drawThemedButton(const DRAWITEMSTRUCT *item) {
+    if (item == nullptr || item->hDC == nullptr || item->hwndItem == nullptr) {
+        return;
+    }
+    RECT bounds = item->rcItem;
+    bool enabled = (item->itemState & ODS_DISABLED) == 0;
+    bool pressed = (item->itemState & ODS_SELECTED) != 0;
+    bool primary = static_cast<int32_t>(item->CtlID) == kNewGameButton;
+    COLORREF background = pressed || primary ? RGB(79, 46, 19) : RGB(25, 24, 23);
+    COLORREF border = pressed || primary ? RGB(218, 166, 77) : RGB(135, 101, 58);
+    COLORREF textColor = enabled ? RGB(240, 236, 226) : RGB(128, 128, 128);
+    fillDiplomacyRect(item->hDC, bounds, background);
+    frameDiplomacyRect(item->hDC, bounds, enabled ? border : RGB(78, 78, 78));
+    RECT inner = bounds;
+    InflateRect(&inner, -3, -3);
+    frameDiplomacyRect(item->hDC, inner, RGB(56, 54, 50));
+
+    int length = GetWindowTextLengthW(item->hwndItem);
+    std::vector<wchar_t> buffer(static_cast<size_t>(std::max(0, length)) + 1, L'\0');
+    GetWindowTextW(item->hwndItem, buffer.data(), length + 1);
+    drawDiplomacyText(
+        item->hDC,
+        std::wstring(buffer.data()),
+        bounds,
+        textColor,
+        DT_CENTER | DT_VCENTER | DT_SINGLELINE
+    );
+    if ((item->itemState & ODS_FOCUS) != 0) {
+        RECT focus = bounds;
+        InflateRect(&focus, -5, -5);
+        DrawFocusRect(item->hDC, &focus);
+    }
 }
 
 void drawDiplomacyBitmap(HDC dc, HBITMAP bitmap, int cell, int cellCount, const RECT &target) {
@@ -1500,52 +1576,52 @@ void drawDiplomacyPanel(MRTSFrontend *frontend, const DRAWITEMSTRUCT *item) {
     RECT bounds = item->rcItem;
     fillDiplomacyRect(dc, bounds, RGB(18, 20, 24));
     frameDiplomacyRect(dc, bounds, RGB(183, 135, 63), 3);
-    fillDiplomacyRect(dc, diplomacyRect(bounds, 8, 8, 752, 54), RGB(48, 35, 27));
+    fillDiplomacyRect(dc, diplomacyRect(bounds, 8, 8, 752, 36), RGB(48, 35, 27));
     drawDiplomacyText(
-        dc, L"CONSIGLIO DIPLOMATICO", diplomacyRect(bounds, 24, 10, 580, 52),
+        dc, L"CONSIGLIO DIPLOMATICO", diplomacyRect(bounds, 16, 10, 580, 32),
         RGB(242, 214, 151), DT_LEFT | DT_VCENTER | DT_SINGLELINE
     );
     drawDiplomacyText(
         dc, frontend->marketAvailable ? L"Mercato operativo" : L"Costruisci un Mercato",
-        diplomacyRect(bounds, 530, 12, 710, 50),
+        diplomacyRect(bounds, 16, 39, 204, 83),
         frontend->marketAvailable ? RGB(106, 208, 142) : RGB(221, 106, 79),
-        DT_RIGHT | DT_VCENTER | DT_SINGLELINE
+        DT_CENTER | DT_VCENTER | DT_SINGLELINE
     );
-    fillDiplomacyRect(dc, diplomacyRect(bounds, 716, 14, 744, 42), RGB(102, 45, 37));
-    drawDiplomacyText(dc, L"X", diplomacyRect(bounds, 716, 14, 744, 42), RGB(255, 235, 210), DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+    drawDiplomacyText(dc, L"T · CHIUDI", diplomacyRect(bounds, 660, 10, 744, 32), RGB(197, 164, 104), DT_RIGHT | DT_VCENTER | DT_SINGLELINE);
 
-    drawDiplomacyText(dc, L"POTENZE", diplomacyRect(bounds, 20, 58, 270, 84), RGB(197, 164, 104));
+    drawDiplomacyText(dc, L"POTENZE", diplomacyRect(bounds, 16, 94, 204, 110), RGB(197, 164, 104));
     for (int faction = 1; faction <= 3; ++faction) {
-        int top = 86 + (faction - 1) * 100;
-        RECT card = diplomacyRect(bounds, 18, top, 270, top + 88);
+        MRTSUIRect sharedCard = mrts_ui_diplomacy_faction_card(faction - 1);
+        int top = static_cast<int>(sharedCard.y);
+        RECT card = diplomacyRect(bounds, sharedCard);
         fillDiplomacyRect(
             dc, card,
             faction == frontend->diplomacySelectedFaction ? RGB(69, 55, 39) : RGB(34, 38, 43)
         );
         frameDiplomacyRect(dc, card, faction == frontend->diplomacySelectedFaction ? RGB(218, 166, 77) : RGB(78, 82, 87), 2);
-        RECT portrait = diplomacyRect(bounds, 24, top + 6, 98, top + 82);
+        RECT portrait = diplomacyRect(bounds, 21, top + 5, 89, top + 73);
         drawDiplomacyBitmap(dc, frontend->diplomacyEnvoys, faction, 4, portrait);
-        drawDiplomacyText(dc, diplomacyFactionName(faction), diplomacyRect(bounds, 108, top + 8, 258, top + 37), RGB(240, 222, 185));
+        drawDiplomacyText(dc, diplomacyFactionName(faction), diplomacyRect(bounds, 96, top + 8, 196, top + 29), RGB(240, 222, 185));
         int relation = frontend->diplomacyRelations[static_cast<size_t>(faction)];
-        drawDiplomacyText(dc, diplomacyRelationName(relation), diplomacyRect(bounds, 108, top + 39, 258, top + 69), diplomacyRelationColor(relation));
+        drawDiplomacyText(dc, diplomacyRelationName(relation), diplomacyRect(bounds, 96, top + 50, 196, top + 72), diplomacyRelationColor(relation));
         int stock = faction * 4 + frontend->diplomacyRequestKind;
         std::wstring ledger = std::wstring(diplomacyResourceName(frontend->diplomacyRequestKind)) +
             L" " + std::to_wstring(frontend->diplomacyPartnerResources[static_cast<size_t>(stock)]);
-        drawDiplomacyText(dc, ledger, diplomacyRect(bounds, 108, top + 64, 258, top + 84), RGB(164, 169, 174));
+        drawDiplomacyText(dc, ledger, diplomacyRect(bounds, 96, top + 29, 196, top + 50), RGB(164, 169, 174));
     }
 
-    fillDiplomacyRect(dc, diplomacyRect(bounds, 284, 64, 742, 196), RGB(30, 33, 38));
-    frameDiplomacyRect(dc, diplomacyRect(bounds, 284, 64, 742, 196), RGB(102, 82, 52));
+    fillDiplomacyRect(dc, diplomacyRect(bounds, 218, 39, 744, 183), RGB(30, 33, 38));
+    frameDiplomacyRect(dc, diplomacyRect(bounds, 218, 39, 744, 183), RGB(102, 82, 52));
     drawDiplomacyBitmap(
         dc, frontend->diplomacyEnvoys, frontend->diplomacySelectedFaction, 4,
-        diplomacyRect(bounds, 294, 74, 412, 148)
+        diplomacyRect(bounds, 226, 47, 354, 175)
     );
-    drawDiplomacyText(dc, diplomacyFactionName(frontend->diplomacySelectedFaction), diplomacyRect(bounds, 426, 72, 726, 104), RGB(244, 220, 170));
+    drawDiplomacyText(dc, diplomacyFactionName(frontend->diplomacySelectedFaction), diplomacyRect(bounds, 368, 51, 728, 75), RGB(244, 220, 170));
     int selectedRelation = frontend->diplomacyRelations[static_cast<size_t>(frontend->diplomacySelectedFaction)];
-    drawDiplomacyText(dc, diplomacyRelationName(selectedRelation), diplomacyRect(bounds, 426, 103, 726, 130), diplomacyRelationColor(selectedRelation));
+    drawDiplomacyText(dc, diplomacyRelationName(selectedRelation), diplomacyRect(bounds, 368, 75, 728, 97), diplomacyRelationColor(selectedRelation));
     constexpr const wchar_t *relationButtons[] = {L"Richiedi alleanza", L"Proponi tregua", L"Dichiara guerra"};
     for (int relation = 0; relation < 3; ++relation) {
-        RECT button = diplomacyRect(bounds, 294 + relation * 142, 154, 426 + relation * 142, 187);
+        RECT button = diplomacyRect(bounds, mrts_ui_diplomacy_relation_button(relation));
         bool active = relation == 2 ? relation == selectedRelation : relation == frontend->diplomacyRequestedRelation;
         fillDiplomacyRect(dc, button, active ? RGB(111, 78, 40) : RGB(48, 51, 56));
         frameDiplomacyRect(dc, button, diplomacyRelationColor(relation));
@@ -1560,25 +1636,34 @@ void drawDiplomacyPanel(MRTSFrontend *frontend, const DRAWITEMSTRUCT *item) {
     int outgoingAmount = frontend->diplomacyOutgoingTributes[static_cast<size_t>(faction * 2 + 1)];
     if (incomingAmount > 0) treatyStatus += L"  ·  Ricevi " + std::to_wstring(incomingAmount) + L" " + diplomacyResourceName(incomingKind) + L"/min";
     if (outgoingAmount > 0) treatyStatus += L"  ·  Versi " + std::to_wstring(outgoingAmount) + L" " + diplomacyResourceName(outgoingKind) + L"/min";
-    drawDiplomacyText(dc, treatyStatus, diplomacyRect(bounds, 426, 128, 726, 151), RGB(164, 169, 174));
+    drawDiplomacyText(dc, treatyStatus, diplomacyRect(bounds, 368, 111, 728, 137), RGB(164, 169, 174));
 
-    drawDiplomacyText(dc, L"SCAMBIO DI RISORSE", diplomacyRect(bounds, 284, 206, 742, 236), RGB(197, 164, 104));
-    drawDiplomacyText(dc, L"OFFRI", diplomacyRect(bounds, 294, 236, 490, 264), RGB(210, 210, 207));
-    drawDiplomacyText(dc, L"RICHIEDI", diplomacyRect(bounds, 510, 236, 726, 264), RGB(210, 210, 207));
+    fillDiplomacyRect(dc, diplomacyRect(bounds, 218, 195, 744, 469), RGB(30, 33, 38));
+    frameDiplomacyRect(dc, diplomacyRect(bounds, 218, 195, 744, 469), RGB(102, 82, 52));
+    drawDiplomacyText(dc, L"TRATTATIVA COMMERCIALE", diplomacyRect(bounds, 230, 207, 732, 223), RGB(197, 164, 104));
+    drawDiplomacyText(dc, L"LA TUA OFFERTA", diplomacyRect(bounds, 232, 234, 470, 250), RGB(210, 210, 207));
+    drawDiplomacyText(dc, L"LA TUA RICHIESTA", diplomacyRect(bounds, 502, 234, 734, 250), RGB(210, 210, 207));
     for (int kind = 0; kind < 4; ++kind) {
-        RECT offer = diplomacyRect(bounds, 294 + kind * 48, 266, 338 + kind * 48, 310);
-        RECT request = diplomacyRect(bounds, 510 + kind * 48, 266, 554 + kind * 48, 310);
+        MRTSUIRect sharedOffer = mrts_ui_diplomacy_offer_resource(kind);
+        MRTSUIRect sharedRequest = mrts_ui_diplomacy_request_resource(kind);
+        RECT offer = diplomacyRect(bounds, sharedOffer);
+        RECT request = diplomacyRect(bounds, sharedRequest);
         fillDiplomacyRect(dc, offer, kind == frontend->diplomacyOfferKind ? RGB(111, 78, 40) : RGB(43, 46, 51));
         fillDiplomacyRect(dc, request, kind == frontend->diplomacyRequestKind ? RGB(111, 78, 40) : RGB(43, 46, 51));
-        drawDiplomacyBitmap(dc, frontend->diplomacyResourceIcons, kind, 4, offer);
-        drawDiplomacyBitmap(dc, frontend->diplomacyResourceIcons, kind, 4, request);
+        int offerLeft = static_cast<int>(sharedOffer.x + 9);
+        int requestLeft = static_cast<int>(sharedRequest.x + 9);
+        drawDiplomacyBitmap(dc, frontend->diplomacyResourceIcons, kind, 4, diplomacyRect(bounds, offerLeft, 256, offerLeft + 34, 290));
+        drawDiplomacyBitmap(dc, frontend->diplomacyResourceIcons, kind, 4, diplomacyRect(bounds, requestLeft, 256, requestLeft + 34, 290));
         frameDiplomacyRect(dc, offer, RGB(118, 102, 78));
         frameDiplomacyRect(dc, request, RGB(118, 102, 78));
+        int partnerIndex = frontend->diplomacySelectedFaction * 4 + kind;
+        drawDiplomacyText(dc, std::to_wstring(frontend->hudResources[static_cast<size_t>(kind)]), diplomacyRect(bounds, static_cast<int>(sharedOffer.x), 290, static_cast<int>(sharedOffer.x + sharedOffer.width), 308), RGB(238, 225, 198), DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+        drawDiplomacyText(dc, std::to_wstring(frontend->diplomacyPartnerResources[static_cast<size_t>(partnerIndex)]), diplomacyRect(bounds, static_cast<int>(sharedRequest.x), 290, static_cast<int>(sharedRequest.x + sharedRequest.width), 308), RGB(238, 225, 198), DT_CENTER | DT_VCENTER | DT_SINGLELINE);
     }
-    RECT offerMinus = diplomacyRect(bounds, 294, 326, 334, 362);
-    RECT offerPlus = diplomacyRect(bounds, 448, 326, 488, 362);
-    RECT requestMinus = diplomacyRect(bounds, 510, 326, 550, 362);
-    RECT requestPlus = diplomacyRect(bounds, 686, 326, 726, 362);
+    RECT offerMinus = diplomacyRect(bounds, mrts_ui_diplomacy_offer_minus());
+    RECT offerPlus = diplomacyRect(bounds, mrts_ui_diplomacy_offer_plus());
+    RECT requestMinus = diplomacyRect(bounds, mrts_ui_diplomacy_request_minus());
+    RECT requestPlus = diplomacyRect(bounds, mrts_ui_diplomacy_request_plus());
     for (RECT button : {offerMinus, offerPlus, requestMinus, requestPlus}) {
         fillDiplomacyRect(dc, button, RGB(55, 58, 63));
         frameDiplomacyRect(dc, button, RGB(135, 113, 77));
@@ -1587,18 +1672,18 @@ void drawDiplomacyPanel(MRTSFrontend *frontend, const DRAWITEMSTRUCT *item) {
     drawDiplomacyText(dc, L"+", offerPlus, RGB(245, 225, 188), DT_CENTER | DT_VCENTER | DT_SINGLELINE);
     drawDiplomacyText(dc, L"−", requestMinus, RGB(245, 225, 188), DT_CENTER | DT_VCENTER | DT_SINGLELINE);
     drawDiplomacyText(dc, L"+", requestPlus, RGB(245, 225, 188), DT_CENTER | DT_VCENTER | DT_SINGLELINE);
-    drawDiplomacyText(dc, std::to_wstring(frontend->diplomacyOfferAmount), diplomacyRect(bounds, 336, 326, 446, 362), RGB(244, 232, 205), DT_CENTER | DT_VCENTER | DT_SINGLELINE);
-    drawDiplomacyText(dc, std::to_wstring(frontend->diplomacyRequestAmount), diplomacyRect(bounds, 552, 326, 684, 362), RGB(244, 232, 205), DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+    drawDiplomacyText(dc, std::to_wstring(frontend->diplomacyOfferAmount), diplomacyRect(bounds, 278, 330, 418, 364), RGB(244, 232, 205), DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+    drawDiplomacyText(dc, std::to_wstring(frontend->diplomacyRequestAmount), diplomacyRect(bounds, 548, 330, 688, 364), RGB(244, 232, 205), DT_CENTER | DT_VCENTER | DT_SINGLELINE);
     constexpr int mapOfferFlag = 1;
     constexpr int mapRequestFlag = 2;
     constexpr int tributeOfferFlag = 4;
     constexpr int tributeRequestFlag = 8;
     struct ProposalButton { RECT rect; int flag; const wchar_t *label; };
     ProposalButton proposalButtons[] = {
-        {diplomacyRect(bounds, 294, 370, 386, 398), mapOfferFlag, L"Info mappa"},
-        {diplomacyRect(bounds, 394, 370, 488, 398), tributeOfferFlag, L"Tributo/min"},
-        {diplomacyRect(bounds, 510, 370, 602, 398), mapRequestFlag, L"Info mappa"},
-        {diplomacyRect(bounds, 610, 370, 726, 398), tributeRequestFlag, L"Tributo/min"}
+        {diplomacyRect(bounds, mrts_ui_diplomacy_offer_map()), mapOfferFlag, L"Info mappa"},
+        {diplomacyRect(bounds, mrts_ui_diplomacy_offer_tribute()), tributeOfferFlag, L"Tributo/min"},
+        {diplomacyRect(bounds, mrts_ui_diplomacy_request_map()), mapRequestFlag, L"Info mappa"},
+        {diplomacyRect(bounds, mrts_ui_diplomacy_request_tribute()), tributeRequestFlag, L"Tributo/min"}
     };
     for (const ProposalButton &proposal : proposalButtons) {
         bool active = (frontend->diplomacyProposalFlags & proposal.flag) != 0;
@@ -1608,16 +1693,16 @@ void drawDiplomacyPanel(MRTSFrontend *frontend, const DRAWITEMSTRUCT *item) {
     }
 
     bool enabled = diplomacyTradeEnabled(frontend);
-    RECT execute = diplomacyRect(bounds, 294, 405, 498, 449);
+    RECT execute = diplomacyRect(bounds, mrts_ui_diplomacy_execute_trade());
     fillDiplomacyRect(dc, execute, enabled ? RGB(126, 83, 39) : RGB(61, 61, 61));
     frameDiplomacyRect(dc, execute, enabled ? RGB(227, 171, 79) : RGB(102, 102, 102), 2);
     drawDiplomacyText(dc, L"SCAMBIO IMMEDIATO", execute, enabled ? RGB(255, 235, 194) : RGB(151, 151, 151), DT_CENTER | DT_VCENTER | DT_SINGLELINE);
     bool proposalEnabled = frontend->diplomacyRequestedRelation >= 0 || frontend->diplomacyProposalFlags != 0;
-    RECT propose = diplomacyRect(bounds, 510, 405, 726, 449);
+    RECT propose = diplomacyRect(bounds, mrts_ui_diplomacy_execute_treaty());
     fillDiplomacyRect(dc, propose, proposalEnabled ? RGB(126, 83, 39) : RGB(61, 61, 61));
     frameDiplomacyRect(dc, propose, proposalEnabled ? RGB(227, 171, 79) : RGB(102, 102, 102), 2);
     drawDiplomacyText(dc, L"INVIA PROPOSTA", propose, proposalEnabled ? RGB(255, 235, 194) : RGB(151, 151, 151), DT_CENTER | DT_VCENTER | DT_SINGLELINE);
-    drawDiplomacyText(dc, frontend->diplomacyMessage, diplomacyRect(bounds, 294, 460, 730, 520), RGB(195, 199, 202), DT_LEFT | DT_WORDBREAK);
+    drawDiplomacyText(dc, frontend->diplomacyMessage, diplomacyRect(bounds, 218, 481, 744, 526), RGB(195, 199, 202), DT_LEFT | DT_WORDBREAK);
 }
 
 void handleDiplomacyPanelClick(MRTSFrontend *frontend) {
@@ -1628,22 +1713,15 @@ void handleDiplomacyPanelClick(MRTSFrontend *frontend) {
         GetClientRect(frontend->diplomacyPanel, &bounds) == FALSE) {
         return;
     }
-    if (diplomacyContains(diplomacyRect(bounds, 716, 14, 744, 42), cursor)) {
-        frontend->diplomacyVisible = false;
-        refreshControlVisibility(frontend);
-        SetFocus(frontend->window);
-        return;
-    }
     for (int faction = 1; faction <= 3; ++faction) {
-        int top = 86 + (faction - 1) * 100;
-        if (diplomacyContains(diplomacyRect(bounds, 18, top, 270, top + 88), cursor)) {
+        if (diplomacyContains(diplomacyRect(bounds, mrts_ui_diplomacy_faction_card(faction - 1)), cursor)) {
             frontend->diplomacySelectedFaction = faction;
             InvalidateRect(frontend->diplomacyPanel, nullptr, FALSE);
             return;
         }
     }
     for (int relation = 0; relation < 3; ++relation) {
-        if (diplomacyContains(diplomacyRect(bounds, 294 + relation * 142, 154, 426 + relation * 142, 187), cursor)) {
+        if (diplomacyContains(diplomacyRect(bounds, mrts_ui_diplomacy_relation_button(relation)), cursor)) {
             if (relation == 2) {
                 pushDiplomacyRelation(frontend, relation);
             } else {
@@ -1654,35 +1732,35 @@ void handleDiplomacyPanelClick(MRTSFrontend *frontend) {
         }
     }
     for (int kind = 0; kind < 4; ++kind) {
-        if (diplomacyContains(diplomacyRect(bounds, 294 + kind * 48, 266, 338 + kind * 48, 310), cursor)) {
+        if (diplomacyContains(diplomacyRect(bounds, mrts_ui_diplomacy_offer_resource(kind)), cursor)) {
             frontend->diplomacyOfferKind = kind;
             if (frontend->diplomacyRequestKind == kind) frontend->diplomacyRequestKind = (kind + 1) % 4;
             InvalidateRect(frontend->diplomacyPanel, nullptr, FALSE);
             return;
         }
-        if (diplomacyContains(diplomacyRect(bounds, 510 + kind * 48, 266, 554 + kind * 48, 310), cursor)) {
+        if (diplomacyContains(diplomacyRect(bounds, mrts_ui_diplomacy_request_resource(kind)), cursor)) {
             frontend->diplomacyRequestKind = kind;
             if (frontend->diplomacyOfferKind == kind) frontend->diplomacyOfferKind = (kind + 1) % 4;
             InvalidateRect(frontend->diplomacyPanel, nullptr, FALSE);
             return;
         }
     }
-    int offerDelta = diplomacyContains(diplomacyRect(bounds, 294, 326, 334, 362), cursor) ? -10 :
-        (diplomacyContains(diplomacyRect(bounds, 448, 326, 488, 362), cursor) ? 10 : 0);
-    int requestDelta = diplomacyContains(diplomacyRect(bounds, 510, 326, 550, 362), cursor) ? -10 :
-        (diplomacyContains(diplomacyRect(bounds, 686, 326, 726, 362), cursor) ? 10 : 0);
+    int offerDelta = diplomacyContains(diplomacyRect(bounds, mrts_ui_diplomacy_offer_minus()), cursor) ? -25 :
+        (diplomacyContains(diplomacyRect(bounds, mrts_ui_diplomacy_offer_plus()), cursor) ? 25 : 0);
+    int requestDelta = diplomacyContains(diplomacyRect(bounds, mrts_ui_diplomacy_request_minus()), cursor) ? -10 :
+        (diplomacyContains(diplomacyRect(bounds, mrts_ui_diplomacy_request_plus()), cursor) ? 10 : 0);
     if (offerDelta != 0 || requestDelta != 0) {
-        frontend->diplomacyOfferAmount = std::max(10, std::min(500, frontend->diplomacyOfferAmount + offerDelta));
+        frontend->diplomacyOfferAmount = std::max(25, std::min(500, frontend->diplomacyOfferAmount + offerDelta));
         frontend->diplomacyRequestAmount = std::max(10, std::min(500, frontend->diplomacyRequestAmount + requestDelta));
         InvalidateRect(frontend->diplomacyPanel, nullptr, FALSE);
         return;
     }
     struct ProposalHit { RECT rect; int flag; };
     ProposalHit proposalHits[] = {
-        {diplomacyRect(bounds, 294, 370, 386, 398), 1},
-        {diplomacyRect(bounds, 394, 370, 488, 398), 4},
-        {diplomacyRect(bounds, 510, 370, 602, 398), 2},
-        {diplomacyRect(bounds, 610, 370, 726, 398), 8}
+        {diplomacyRect(bounds, mrts_ui_diplomacy_offer_map()), 1},
+        {diplomacyRect(bounds, mrts_ui_diplomacy_offer_tribute()), 4},
+        {diplomacyRect(bounds, mrts_ui_diplomacy_request_map()), 2},
+        {diplomacyRect(bounds, mrts_ui_diplomacy_request_tribute()), 8}
     };
     for (const ProposalHit &proposal : proposalHits) {
         if (diplomacyContains(proposal.rect, cursor)) {
@@ -1691,11 +1769,11 @@ void handleDiplomacyPanelClick(MRTSFrontend *frontend) {
             return;
         }
     }
-    if (diplomacyContains(diplomacyRect(bounds, 294, 405, 498, 449), cursor) && diplomacyTradeEnabled(frontend)) {
+    if (diplomacyContains(diplomacyRect(bounds, mrts_ui_diplomacy_execute_trade()), cursor) && diplomacyTradeEnabled(frontend)) {
         pushDiplomacyTrade(frontend);
         return;
     }
-    if (diplomacyContains(diplomacyRect(bounds, 510, 405, 726, 449), cursor) &&
+    if (diplomacyContains(diplomacyRect(bounds, mrts_ui_diplomacy_execute_treaty()), cursor) &&
         (frontend->diplomacyRequestedRelation >= 0 || frontend->diplomacyProposalFlags != 0)) {
         pushDiplomacyProposal(frontend);
         InvalidateRect(frontend->diplomacyPanel, nullptr, FALSE);
@@ -1793,6 +1871,10 @@ bool handleControlCommand(MRTSFrontend *frontend, WPARAM wParam) {
         menuAction = MRTS_ACTION_HOST_GAME;
     } else if (identifier == kJoinGameButton) {
         menuAction = MRTS_ACTION_JOIN_GAME;
+    } else if (identifier == kHostInternetButton) {
+        menuAction = MRTS_ACTION_HOST_INTERNET;
+    } else if (identifier == kJoinInternetButton) {
+        menuAction = MRTS_ACTION_JOIN_INTERNET;
     } else if (identifier == kQuitGameButton) {
         menuAction = MRTS_ACTION_QUIT_GAME;
     }
@@ -1961,8 +2043,25 @@ LRESULT CALLBACK windowProcedure(HWND window, UINT message, WPARAM wParam, LPARA
         invalidateMinimap(frontend);
         return 0;
     }
+    case WM_CTLCOLORSTATIC: {
+        HDC dc = reinterpret_cast<HDC>(wParam);
+        SetBkMode(dc, TRANSPARENT);
+        SetTextColor(dc, RGB(232, 225, 210));
+        return reinterpret_cast<LRESULT>(GetStockObject(BLACK_BRUSH));
+    }
+    case WM_CTLCOLOREDIT:
+    case WM_CTLCOLORLISTBOX: {
+        HDC dc = reinterpret_cast<HDC>(wParam);
+        SetBkColor(dc, RGB(32, 31, 29));
+        SetTextColor(dc, RGB(240, 236, 226));
+        return reinterpret_cast<LRESULT>(GetStockObject(DKGRAY_BRUSH));
+    }
     case WM_DRAWITEM: {
         auto *item = reinterpret_cast<DRAWITEMSTRUCT *>(lParam);
+        if (item != nullptr && isThemedButton(static_cast<int32_t>(item->CtlID))) {
+            drawThemedButton(item);
+            return TRUE;
+        }
         if (item != nullptr && item->CtlID == kMinimapButton) {
             drawMinimap(frontend, item);
             return TRUE;
@@ -2031,7 +2130,7 @@ bool registerWindowClass() {
     windowClass.lpfnWndProc = windowProcedure;
     windowClass.hInstance = GetModuleHandleW(nullptr);
     windowClass.hCursor = LoadCursorW(nullptr, IDC_ARROW);
-    windowClass.hbrBackground = reinterpret_cast<HBRUSH>(COLOR_WINDOW + 1);
+    windowClass.hbrBackground = static_cast<HBRUSH>(GetStockObject(BLACK_BRUSH));
     windowClass.lpszClassName = kWindowClassName;
     if (RegisterClassExW(&windowClass) != 0) {
         return true;
@@ -3448,6 +3547,9 @@ extern "C" int32_t mrts_frontend_get_menu_settings(
     size_t length = std::min<size_t>(frontend->menuHost.size(), sizeof(settings->hostUTF8) - 1);
     std::memcpy(settings->hostUTF8, frontend->menuHost.data(), length);
     settings->hostUTF8[length] = '\0';
+    size_t roomLength = std::min<size_t>(frontend->menuRoom.size(), sizeof(settings->roomUTF8) - 1);
+    std::memcpy(settings->roomUTF8, frontend->menuRoom.data(), roomLength);
+    settings->roomUTF8[roomLength] = '\0';
     return 1;
 }
 

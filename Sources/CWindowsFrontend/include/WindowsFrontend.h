@@ -49,7 +49,9 @@ typedef enum MRTSFrontendActionID {
     MRTS_ACTION_HOST_GAME = 1002,
     MRTS_ACTION_JOIN_GAME = 1003,
     MRTS_ACTION_QUIT_GAME = 1004,
-    MRTS_ACTION_RETURN_TO_MENU = 1005
+    MRTS_ACTION_RETURN_TO_MENU = 1005,
+    MRTS_ACTION_HOST_INTERNET = 1006,
+    MRTS_ACTION_JOIN_INTERNET = 1007
 } MRTSFrontendActionID;
 
 typedef struct MRTSFrontendEvent {
@@ -79,6 +81,7 @@ typedef struct MRTSMenuSettings {
     int32_t difficulty;
     int32_t port;
     char hostUTF8[256];
+    char roomUTF8[16];
 } MRTSMenuSettings;
 
 typedef struct MRTSHUDAction {

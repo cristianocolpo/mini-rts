@@ -2,7 +2,7 @@ import CENet
 import Dispatch
 import Foundation
 
-private enum ENetRuntime {
+enum ENetRuntime {
     private static let lock = NSLock()
     private static var userCount = 0
 
@@ -24,7 +24,8 @@ private enum ENetRuntime {
 }
 
 private final class MultiplayerPeerState {
-    let peer: UnsafeMutablePointer<ENetPeer>
+    let peer: UnsafeMutablePointer<ENetPeer>?
+    let relayPeerID: UInt32
     let connectedAt = DispatchTime.now().uptimeNanoseconds
     var playerID = 0
     var accepted = false
@@ -32,6 +33,12 @@ private final class MultiplayerPeerState {
 
     init(peer: UnsafeMutablePointer<ENetPeer>) {
         self.peer = peer
+        self.relayPeerID = 0
+    }
+
+    init(relayPeerID: UInt32) {
+        self.peer = nil
+        self.relayPeerID = relayPeerID
     }
 }
 
@@ -58,6 +65,8 @@ public final class MultiplayerSession {
     public let role: MultiplayerRole
 
     private let port: UInt16
+    private let usesRelay: Bool
+    private let requestedRelayRoomCode: String
     private let queue: DispatchQueue
     private let queueKey = DispatchSpecificKey<UInt8>()
     private let lock = NSLock()
@@ -88,6 +97,9 @@ public final class MultiplayerSession {
     private var lastSnapshotSequence: UInt32?
     private var sentSnapshotCount: UInt64 = 0
     private var gracefulShutdownDeadline: UInt64?
+    private var relayReady = false
+    private var relayRoomCode = ""
+    private var relayAssignedPeerID: UInt32 = 0
 
     public var statusText: String {
         lock.lock()
@@ -101,19 +113,29 @@ public final class MultiplayerSession {
         return connectedPeerCount > 0
     }
 
+    public var activeRoomCode: String {
+        lock.lock()
+        defer { lock.unlock() }
+        return relayRoomCode
+    }
+
     private init(
         role: MultiplayerRole,
         port: UInt16,
         host: UnsafeMutablePointer<ENetHost>,
-        serverPeer: UnsafeMutablePointer<ENetPeer>? = nil
+        serverPeer: UnsafeMutablePointer<ENetPeer>? = nil,
+        usesRelay: Bool = false,
+        requestedRelayRoomCode: String = ""
     ) {
         self.role = role
         self.port = port
         self.host = host
         self.serverPeer = serverPeer
-        self.status = role == .host
-            ? "Host online :\(port) - 0 client"
-            : "Client: connessione..."
+        self.usesRelay = usesRelay
+        self.requestedRelayRoomCode = RelayProtocol.normalizedRoomCode(requestedRelayRoomCode)
+        self.status = usesRelay
+            ? "Relay: connessione..."
+            : (role == .host ? "Host LAN :\(port) - 0 client" : "Client LAN: connessione...")
         self.queue = DispatchQueue(label: "MiniRTS.Multiplayer.ENet.\(role)")
         queue.setSpecific(key: queueKey, value: 1)
         encoder.outputFormatting = [.sortedKeys]
@@ -143,7 +165,7 @@ public final class MultiplayerSession {
             ENetRuntime.release()
             return nil
         }
-        guard configure(host) else {
+        guard configure(host, maximumPacketSize: MultiplayerProtocol.maxPayloadBytes) else {
             enet_host_destroy(host)
             ENetRuntime.release()
             return nil
@@ -157,7 +179,7 @@ public final class MultiplayerSession {
             ENetRuntime.release()
             return nil
         }
-        guard configure(host) else {
+        guard configure(host, maximumPacketSize: MultiplayerProtocol.maxPayloadBytes) else {
             enet_host_destroy(host)
             ENetRuntime.release()
             return nil
@@ -172,6 +194,58 @@ public final class MultiplayerSession {
             return nil
         }
         return MultiplayerSession(role: .client, port: port, host: host, serverPeer: peer)
+    }
+
+    public static func relayHost(
+        server hostName: String,
+        port: UInt16 = RelayProtocol.defaultPort,
+        roomCode: String = ""
+    ) -> MultiplayerSession? {
+        connectToRelay(role: .host, server: hostName, port: port, roomCode: roomCode)
+    }
+
+    public static func relayClient(
+        server hostName: String,
+        port: UInt16 = RelayProtocol.defaultPort,
+        roomCode: String
+    ) -> MultiplayerSession? {
+        guard RelayProtocol.isValidRoomCode(roomCode) else { return nil }
+        return connectToRelay(role: .client, server: hostName, port: port, roomCode: roomCode)
+    }
+
+    private static func connectToRelay(
+        role: MultiplayerRole,
+        server hostName: String,
+        port: UInt16,
+        roomCode: String
+    ) -> MultiplayerSession? {
+        guard !hostName.isEmpty, ENetRuntime.acquire() else { return nil }
+        guard let host = enet_host_create(nil, 1, channelCount, 0, 0) else {
+            ENetRuntime.release()
+            return nil
+        }
+        guard configure(host, maximumPacketSize: RelayProtocol.maxPacketBytes) else {
+            enet_host_destroy(host)
+            ENetRuntime.release()
+            return nil
+        }
+        var address = ENetAddress()
+        address.port = port
+        let resolved = hostName.withCString { enet_address_set_host(&address, $0) }
+        guard resolved == 0,
+              let peer = enet_host_connect(host, &address, channelCount, 0) else {
+            enet_host_destroy(host)
+            ENetRuntime.release()
+            return nil
+        }
+        return MultiplayerSession(
+            role: role,
+            port: port,
+            host: host,
+            serverPeer: peer,
+            usesRelay: true,
+            requestedRelayRoomCode: roomCode
+        )
     }
 
     public func stop() {
@@ -227,7 +301,24 @@ public final class MultiplayerSession {
                 command: command,
                 snapshot: nil
             )
-            self.send(envelope, to: peer, channel: Self.reliableChannel, flags: Self.reliablePacketFlags)
+            guard let data = self.encode(envelope) else { return }
+            if self.usesRelay {
+                self.sendRelayApplication(
+                    data,
+                    kind: .toHost,
+                    peerID: 0,
+                    to: peer,
+                    channel: Self.reliableChannel,
+                    flags: Self.reliablePacketFlags
+                )
+            } else {
+                self.sendData(
+                    data,
+                    to: peer,
+                    channel: Self.reliableChannel,
+                    flags: Self.reliablePacketFlags
+                )
+            }
         }
     }
 
@@ -254,22 +345,17 @@ public final class MultiplayerSession {
             let snapshotEnvelope = MultiplayerEnvelope.makeSnapshot(snapshot, sequence: self.takeSequence())
             guard let snapshotData = self.encode(snapshotEnvelope),
                   let endData = self.encode(endEnvelope) else { return }
-            var queuedPacket = false
-            for state in self.peers.values where state.accepted {
-                let queuedEnd = self.sendPacket(
-                    endData,
-                    to: state.peer,
-                    channel: Self.reliableChannel,
-                    flags: Self.reliablePacketFlags
-                )
-                let queuedSnapshot = self.sendPacket(
-                    snapshotData,
-                    to: state.peer,
-                    channel: Self.reliableSnapshotChannel,
-                    flags: Self.reliablePacketFlags
-                )
-                queuedPacket = queuedPacket || queuedSnapshot || queuedEnd
-            }
+            let queuedEnd = self.broadcastApplicationData(
+                endData,
+                channel: Self.reliableChannel,
+                flags: Self.reliablePacketFlags
+            )
+            let queuedSnapshot = self.broadcastApplicationData(
+                snapshotData,
+                channel: Self.reliableSnapshotChannel,
+                flags: Self.reliablePacketFlags
+            )
+            let queuedPacket = queuedSnapshot || queuedEnd
             if queuedPacket, let host = self.host { enet_host_flush(host) }
         }
     }
@@ -311,16 +397,28 @@ public final class MultiplayerSession {
         guard let data = encode(envelope) else { return }
         let wantsReliable = forceReliable || sentSnapshotCount.isMultiple(of: Self.reliableSnapshotInterval)
         sentSnapshotCount &+= 1
-        var queuedPacket = false
-        for state in peers.values where state.accepted {
-            let useReliable = forceReliable ||
-                (wantsReliable && state.peer.pointee.reliableDataInTransit == 0)
-            queuedPacket = sendPacket(
+        let queuedPacket: Bool
+        if usesRelay {
+            let useReliable = forceReliable || (wantsReliable &&
+                (serverPeer?.pointee.reliableDataInTransit ?? 0) == 0)
+            queuedPacket = broadcastApplicationData(
                 data,
-                to: state.peer,
                 channel: useReliable ? Self.reliableSnapshotChannel : Self.snapshotChannel,
                 flags: useReliable ? Self.reliablePacketFlags : Self.unreliableFragmentPacketFlags
-            ) || queuedPacket
+            )
+        } else {
+            var queued = false
+            for state in peers.values where state.accepted {
+                let useReliable = forceReliable || (wantsReliable &&
+                    (state.peer?.pointee.reliableDataInTransit ?? 0) == 0)
+                queued = sendApplicationData(
+                    data,
+                    to: state,
+                    channel: useReliable ? Self.reliableSnapshotChannel : Self.snapshotChannel,
+                    flags: useReliable ? Self.reliablePacketFlags : Self.unreliableFragmentPacketFlags
+                ) || queued
+            }
+            queuedPacket = queued
         }
         if queuedPacket, let host { enet_host_flush(host) }
     }
@@ -335,9 +433,12 @@ public final class MultiplayerSession {
         }
     }
 
-    private static func configure(_ host: UnsafeMutablePointer<ENetHost>) -> Bool {
-        host.pointee.maximumPacketSize = MultiplayerProtocol.maxPayloadBytes
-        host.pointee.maximumWaitingData = MultiplayerProtocol.maxPayloadBytes * 4
+    private static func configure(
+        _ host: UnsafeMutablePointer<ENetHost>,
+        maximumPacketSize: Int
+    ) -> Bool {
+        host.pointee.maximumPacketSize = maximumPacketSize
+        host.pointee.maximumWaitingData = maximumPacketSize * 4
         return enet_host_compress_with_range_coder(host) == 0
     }
 
@@ -380,6 +481,15 @@ public final class MultiplayerSession {
 
     private func handleConnect(_ peer: UnsafeMutablePointer<ENetPeer>?) {
         guard let peer else { return }
+        if usesRelay {
+            guard peer == serverPeer else {
+                enet_peer_disconnect_now(peer, 0)
+                return
+            }
+            setStatus("Relay: registrazione...")
+            sendRelayRegistration(to: peer)
+            return
+        }
         if role == .host {
             peers[peerKey(peer)] = MultiplayerPeerState(peer: peer)
             updateHostStatus()
@@ -389,25 +499,29 @@ public final class MultiplayerSession {
             enet_peer_disconnect_now(peer, 0)
             return
         }
-        setStatus("Client: handshake...")
-        let hello = MultiplayerHello(
-            protocolVersion: MultiplayerProtocol.version,
-            clientName: "MiniRTS"
-        )
-        let envelope = MultiplayerEnvelope(
-            protocolVersion: MultiplayerProtocol.version,
-            sequence: 0,
-            hello: hello,
-            welcome: nil,
-            rejection: nil,
-            command: nil,
-            snapshot: nil
-        )
-        send(envelope, to: peer, channel: Self.reliableChannel, flags: Self.reliablePacketFlags)
+        setStatus("Client LAN: handshake...")
+        sendClientHello(to: peer)
     }
 
     private func handleDisconnect(_ peer: UnsafeMutablePointer<ENetPeer>?) {
         guard let peer else { return }
+        if usesRelay {
+            guard peer == serverPeer else { return }
+            serverPeer = nil
+            relayReady = false
+            relayAssignedPeerID = 0
+            clientReady = false
+            peers.removeAll()
+            lock.lock()
+            connectedPeerCount = 0
+            lock.unlock()
+            if let deferredMatchEnd {
+                self.deferredMatchEnd = nil
+                publishMatchEnd(deferredMatchEnd)
+            }
+            if !clientWasRejected && !matchHasEnded { setStatus("Relay disconnesso") }
+            return
+        }
         if role == .host {
             peers[peerKey(peer)] = nil
             updateHostStatus()
@@ -427,13 +541,22 @@ public final class MultiplayerSession {
         guard let packet = event.packet else { return }
         defer { enet_packet_destroy(packet) }
         let length = Int(packet.pointee.dataLength)
+        let maximumLength = usesRelay ? RelayProtocol.maxPacketBytes : MultiplayerProtocol.maxPayloadBytes
         guard length > 0,
-              length <= MultiplayerProtocol.maxPayloadBytes,
+              length <= maximumLength,
               let bytes = packet.pointee.data else {
             rejectOversizedPacket(from: event.peer)
             return
         }
         let data = Data(bytes: bytes, count: length)
+        if usesRelay {
+            guard event.peer == serverPeer, let frame = RelayPacket(data: data) else {
+                rejectRelayConnection("Pacchetto relay non valido")
+                return
+            }
+            handleRelayFrame(frame, channel: event.channelID)
+            return
+        }
         guard let envelope = try? decoder.decode(MultiplayerEnvelope.self, from: data) else {
             rejectMalformedPacket(from: event.peer)
             return
@@ -443,34 +566,177 @@ public final class MultiplayerSession {
             return
         }
         if role == .host {
-            handleHostEnvelope(envelope, from: event.peer, channel: event.channelID)
+            guard let peer = event.peer, let state = peers[peerKey(peer)] else { return }
+            handleHostEnvelope(envelope, from: state, channel: event.channelID)
         } else {
-            handleClientEnvelope(envelope, from: event.peer, channel: event.channelID)
+            guard event.peer == serverPeer else { return }
+            handleClientEnvelope(envelope, channel: event.channelID)
+        }
+    }
+
+    private func sendRelayRegistration(to peer: UnsafeMutablePointer<ENetPeer>) {
+        let registration = RelayRegistration(
+            role: role == .host ? .host : .client,
+            roomCode: requestedRelayRoomCode
+        )
+        guard registration.isValid,
+              let payload = try? encoder.encode(registration) else {
+            rejectRelayConnection("Codice stanza non valido")
+            return
+        }
+        let kind: RelayPacketKind = role == .host ? .registerHost : .registerClient
+        sendRelayFrame(
+            RelayPacket(kind: kind, payload: payload),
+            to: peer,
+            channel: Self.reliableChannel,
+            flags: Self.reliablePacketFlags
+        )
+    }
+
+    private func handleRelayFrame(_ frame: RelayPacket, channel: UInt8) {
+        switch frame.kind {
+        case .registrationAccepted:
+            handleRelayAccepted(frame, channel: channel)
+        case .registrationRejected:
+            guard channel == Self.reliableChannel,
+                  frame.payload.count <= RelayProtocol.maxControlPayloadBytes,
+                  let rejection = try? decoder.decode(
+                    RelayRegistrationRejected.self,
+                    from: frame.payload
+                  ), rejection.isValid else {
+                rejectRelayConnection("Rifiuto relay non valido")
+                return
+            }
+            rejectRelayConnection(rejection.reason)
+        case .clientJoined:
+            guard role == .host, relayReady, channel == Self.reliableChannel,
+                  frame.peerID > 0, frame.payload.isEmpty else {
+                rejectRelayConnection("Ingresso stanza non valido")
+                return
+            }
+            peers[relayPeerKey(frame.peerID)] = MultiplayerPeerState(relayPeerID: frame.peerID)
+            updateHostStatus()
+        case .clientLeft:
+            guard role == .host, relayReady, channel == Self.reliableChannel,
+                  frame.peerID > 0, frame.payload.isEmpty else {
+                rejectRelayConnection("Uscita stanza non valida")
+                return
+            }
+            peers[relayPeerKey(frame.peerID)] = nil
+            updateHostStatus()
+        case .toHost:
+            guard role == .host, relayReady, frame.peerID > 0,
+                  let state = peers[relayPeerKey(frame.peerID)] else {
+                rejectRelayConnection("Messaggio client relay non valido")
+                return
+            }
+            guard let envelope = decodeApplicationEnvelope(frame.payload) else {
+                reject(state, reason: "Messaggio non valido")
+                return
+            }
+            handleHostEnvelope(envelope, from: state, channel: channel)
+        case .toClient:
+            guard role == .client, relayReady,
+                  frame.peerID == relayAssignedPeerID,
+                  let envelope = decodeApplicationEnvelope(frame.payload) else {
+                rejectRelayConnection("Messaggio host relay non valido")
+                return
+            }
+            handleClientEnvelope(envelope, channel: channel)
+        case .broadcast:
+            guard role == .client, relayReady, frame.peerID == 0,
+                  let envelope = decodeApplicationEnvelope(frame.payload) else {
+                rejectRelayConnection("Broadcast relay non valido")
+                return
+            }
+            handleClientEnvelope(envelope, channel: channel)
+        default:
+            rejectRelayConnection("Messaggio relay inatteso")
+        }
+    }
+
+    private func handleRelayAccepted(_ frame: RelayPacket, channel: UInt8) {
+        guard !relayReady,
+              channel == Self.reliableChannel,
+              frame.payload.count <= RelayProtocol.maxControlPayloadBytes,
+              let accepted = try? decoder.decode(
+                RelayRegistrationAccepted.self,
+                from: frame.payload
+              ), accepted.isValid,
+              (requestedRelayRoomCode.isEmpty || accepted.roomCode == requestedRelayRoomCode),
+              (role == .host ? accepted.peerID == 0 : accepted.peerID > 0) else {
+            rejectRelayConnection("Conferma relay non valida")
+            return
+        }
+        relayReady = true
+        relayAssignedPeerID = accepted.peerID
+        lock.lock()
+        relayRoomCode = accepted.roomCode
+        lock.unlock()
+        guard let peer = serverPeer else { return }
+        if role == .host {
+            updateHostStatus()
+        } else {
+            setStatus("Stanza \(accepted.roomCode): handshake...")
+            sendClientHello(to: peer)
+        }
+    }
+
+    private func decodeApplicationEnvelope(_ data: Data) -> MultiplayerEnvelope? {
+        guard !data.isEmpty,
+              data.count <= MultiplayerProtocol.maxPayloadBytes,
+              let envelope = try? decoder.decode(MultiplayerEnvelope.self, from: data),
+              envelope.isValid else { return nil }
+        return envelope
+    }
+
+    private func sendClientHello(to peer: UnsafeMutablePointer<ENetPeer>) {
+        let hello = MultiplayerHello(
+            protocolVersion: MultiplayerProtocol.version,
+            clientName: "MiniRTS"
+        )
+        let envelope = MultiplayerEnvelope.makeHello(hello)
+        guard let data = encode(envelope) else { return }
+        if usesRelay {
+            sendRelayApplication(
+                data,
+                kind: .toHost,
+                peerID: 0,
+                to: peer,
+                channel: Self.reliableChannel,
+                flags: Self.reliablePacketFlags
+            )
+        } else {
+            sendData(
+                data,
+                to: peer,
+                channel: Self.reliableChannel,
+                flags: Self.reliablePacketFlags
+            )
         }
     }
 
     private func handleHostEnvelope(
         _ envelope: MultiplayerEnvelope,
-        from peer: UnsafeMutablePointer<ENetPeer>?,
+        from state: MultiplayerPeerState,
         channel: UInt8
     ) {
-        guard let peer, let state = peers[peerKey(peer)] else { return }
         guard channel == Self.reliableChannel else {
-            reject(peer, reason: "Canale non valido")
+            reject(state, reason: "Canale non valido")
             return
         }
         guard envelope.protocolVersion == MultiplayerProtocol.version else {
-            reject(peer, reason: "Versione protocollo non compatibile")
+            reject(state, reason: "Versione protocollo non compatibile")
             return
         }
         guard envelope.validationError == nil else {
-            reject(peer, reason: "Messaggio non valido")
+            reject(state, reason: "Messaggio non valido")
             return
         }
         if !state.accepted {
             guard let hello = envelope.hello,
                   hello.protocolVersion == MultiplayerProtocol.version else {
-                reject(peer, reason: "Handshake non valido")
+                reject(state, reason: "Handshake non valido")
                 return
             }
             state.playerID = nextPlayerID
@@ -489,12 +755,12 @@ public final class MultiplayerSession {
                 command: nil,
                 snapshot: nil
             )
-            send(response, to: peer, channel: Self.reliableChannel, flags: Self.reliablePacketFlags)
+            send(response, to: state, channel: Self.reliableChannel, flags: Self.reliablePacketFlags)
             updateHostStatus()
             return
         }
         guard let command = envelope.command, command.isValid else {
-            reject(peer, reason: "Messaggio inatteso")
+            reject(state, reason: "Messaggio inatteso")
             return
         }
         guard isNewer(envelope.sequence, than: state.lastCommandSequence) else { return }
@@ -503,15 +769,13 @@ public final class MultiplayerSession {
         let canAppend = pendingCommands.count < Self.maximumPendingCommands
         if canAppend { pendingCommands.append(command) }
         lock.unlock()
-        if !canAppend { reject(peer, reason: "Troppi comandi in attesa") }
+        if !canAppend { reject(state, reason: "Troppi comandi in attesa") }
     }
 
     private func handleClientEnvelope(
         _ envelope: MultiplayerEnvelope,
-        from peer: UnsafeMutablePointer<ENetPeer>?,
         channel: UInt8
     ) {
-        guard let peer, peer == serverPeer else { return }
         guard envelope.protocolVersion == MultiplayerProtocol.version else {
             rejectServerConnection("Versione protocollo non compatibile")
             return
@@ -535,7 +799,11 @@ public final class MultiplayerSession {
                 return
             }
             clientReady = true
-            setStatus("Client connesso #\(welcome.playerID)")
+            if usesRelay {
+                setStatus("Client Internet · stanza \(relayRoomCode) · #\(welcome.playerID)")
+            } else {
+                setStatus("Client LAN connesso #\(welcome.playerID)")
+            }
             return
         }
         if let matchEnd = envelope.matchEnd {
@@ -590,12 +858,12 @@ public final class MultiplayerSession {
 
     private func send(
         _ envelope: MultiplayerEnvelope,
-        to peer: UnsafeMutablePointer<ENetPeer>,
+        to state: MultiplayerPeerState,
         channel: UInt8,
         flags: UInt32
     ) {
-        guard let host, let data = encode(envelope) else { return }
-        guard sendPacket(data, to: peer, channel: channel, flags: flags) else { return }
+        guard let host, let data = encode(envelope),
+              sendApplicationData(data, to: state, channel: channel, flags: flags) else { return }
         enet_host_flush(host)
     }
 
@@ -623,6 +891,90 @@ public final class MultiplayerSession {
         return true
     }
 
+    @discardableResult
+    private func sendData(
+        _ data: Data,
+        to peer: UnsafeMutablePointer<ENetPeer>,
+        channel: UInt8,
+        flags: UInt32
+    ) -> Bool {
+        guard let host, sendPacket(data, to: peer, channel: channel, flags: flags) else { return false }
+        enet_host_flush(host)
+        return true
+    }
+
+    @discardableResult
+    private func sendRelayFrame(
+        _ frame: RelayPacket,
+        to peer: UnsafeMutablePointer<ENetPeer>,
+        channel: UInt8,
+        flags: UInt32
+    ) -> Bool {
+        guard let data = frame.encoded else { return false }
+        return sendData(data, to: peer, channel: channel, flags: flags)
+    }
+
+    @discardableResult
+    private func sendRelayApplication(
+        _ data: Data,
+        kind: RelayPacketKind,
+        peerID: UInt32,
+        to peer: UnsafeMutablePointer<ENetPeer>,
+        channel: UInt8,
+        flags: UInt32
+    ) -> Bool {
+        sendRelayFrame(
+            RelayPacket(kind: kind, peerID: peerID, payload: data),
+            to: peer,
+            channel: channel,
+            flags: flags
+        )
+    }
+
+    private func sendApplicationData(
+        _ data: Data,
+        to state: MultiplayerPeerState,
+        channel: UInt8,
+        flags: UInt32
+    ) -> Bool {
+        if usesRelay {
+            guard let serverPeer, state.relayPeerID > 0 else { return false }
+            return sendRelayApplication(
+                data,
+                kind: .toClient,
+                peerID: state.relayPeerID,
+                to: serverPeer,
+                channel: channel,
+                flags: flags
+            )
+        }
+        guard let peer = state.peer else { return false }
+        return sendPacket(data, to: peer, channel: channel, flags: flags)
+    }
+
+    private func broadcastApplicationData(
+        _ data: Data,
+        channel: UInt8,
+        flags: UInt32
+    ) -> Bool {
+        if usesRelay {
+            guard relayReady, let serverPeer else { return false }
+            return sendRelayApplication(
+                data,
+                kind: .broadcast,
+                peerID: 0,
+                to: serverPeer,
+                channel: channel,
+                flags: flags
+            )
+        }
+        var queued = false
+        for state in peers.values where state.accepted {
+            queued = sendApplicationData(data, to: state, channel: channel, flags: flags) || queued
+        }
+        return queued
+    }
+
     private func reject(_ peer: UnsafeMutablePointer<ENetPeer>, reason: String) {
         let rejection = MultiplayerRejection(reason: reason)
         let envelope = MultiplayerEnvelope(
@@ -634,8 +986,27 @@ public final class MultiplayerSession {
             command: nil,
             snapshot: nil
         )
-        send(envelope, to: peer, channel: Self.reliableChannel, flags: Self.reliablePacketFlags)
+        if let data = encode(envelope) {
+            sendData(data, to: peer, channel: Self.reliableChannel, flags: Self.reliablePacketFlags)
+        }
         enet_peer_disconnect_later(peer, 1)
+    }
+
+    private func reject(_ state: MultiplayerPeerState, reason: String) {
+        let envelope = MultiplayerEnvelope.makeRejection(MultiplayerRejection(reason: reason))
+        send(envelope, to: state, channel: Self.reliableChannel, flags: Self.reliablePacketFlags)
+        if usesRelay, let serverPeer, state.relayPeerID > 0 {
+            sendRelayFrame(
+                RelayPacket(kind: .disconnectClient, peerID: state.relayPeerID),
+                to: serverPeer,
+                channel: Self.reliableChannel,
+                flags: Self.reliablePacketFlags
+            )
+            peers[relayPeerKey(state.relayPeerID)] = nil
+            updateHostStatus()
+        } else if let peer = state.peer {
+            enet_peer_disconnect_later(peer, 1)
+        }
     }
 
     private func rejectServerConnection(_ reason: String) {
@@ -645,9 +1016,20 @@ public final class MultiplayerSession {
         if let serverPeer { enet_peer_disconnect_later(serverPeer, 1) }
     }
 
+    private func rejectRelayConnection(_ reason: String) {
+        clientWasRejected = true
+        clientReady = false
+        relayReady = false
+        relayAssignedPeerID = 0
+        setStatus("Relay rifiutato: \(reason)")
+        if let serverPeer { enet_peer_disconnect_later(serverPeer, 1) }
+    }
+
     private func rejectOversizedPacket(from peer: UnsafeMutablePointer<ENetPeer>?) {
         guard let peer else { return }
-        if role == .host {
+        if usesRelay {
+            rejectRelayConnection("Pacchetto troppo grande")
+        } else if role == .host {
             reject(peer, reason: "Pacchetto troppo grande")
         } else {
             rejectServerConnection("Pacchetto troppo grande")
@@ -656,7 +1038,9 @@ public final class MultiplayerSession {
 
     private func rejectMalformedPacket(from peer: UnsafeMutablePointer<ENetPeer>?) {
         guard let peer else { return }
-        if role == .host {
+        if usesRelay {
+            rejectRelayConnection("Pacchetto non valido")
+        } else if role == .host {
             reject(peer, reason: "Pacchetto non valido")
         } else {
             rejectServerConnection("Pacchetto non valido")
@@ -674,7 +1058,9 @@ public final class MultiplayerSession {
         } else {
             reason = "Messaggio non valido"
         }
-        if role == .host {
+        if usesRelay {
+            rejectRelayConnection(reason)
+        } else if role == .host {
             reject(peer, reason: reason)
         } else {
             rejectServerConnection(reason)
@@ -697,6 +1083,10 @@ public final class MultiplayerSession {
         UInt(bitPattern: peer)
     }
 
+    private func relayPeerKey(_ peerID: UInt32) -> UInt {
+        UInt(peerID)
+    }
+
     private func expirePendingHandshakes() {
         guard role == .host else { return }
         let now = DispatchTime.now().uptimeNanoseconds
@@ -705,8 +1095,18 @@ public final class MultiplayerSession {
         }
         guard !expired.isEmpty else { return }
         for state in expired {
-            peers[peerKey(state.peer)] = nil
-            enet_peer_disconnect_now(state.peer, 0)
+            if usesRelay, state.relayPeerID > 0, let serverPeer {
+                peers[relayPeerKey(state.relayPeerID)] = nil
+                sendRelayFrame(
+                    RelayPacket(kind: .disconnectClient, peerID: state.relayPeerID),
+                    to: serverPeer,
+                    channel: Self.reliableChannel,
+                    flags: Self.reliablePacketFlags
+                )
+            } else if let peer = state.peer {
+                peers[peerKey(peer)] = nil
+                enet_peer_disconnect_now(peer, 0)
+            }
         }
         updateHostStatus()
     }
@@ -715,7 +1115,12 @@ public final class MultiplayerSession {
         let count = peers.values.lazy.filter(\.accepted).count
         lock.lock()
         connectedPeerCount = count
-        status = "Host online :\(port) - \(count) client"
+        if usesRelay {
+            let room = relayRoomCode.isEmpty ? "..." : relayRoomCode
+            status = "Host Internet · stanza \(room) · \(count) client"
+        } else {
+            status = "Host LAN :\(port) - \(count) client"
+        }
         lock.unlock()
     }
 
@@ -729,9 +1134,11 @@ public final class MultiplayerSession {
         guard running, !stopping else { return }
         if role == .host { drainOutgoingSnapshot() }
         stopping = true
-        if role == .host {
+        if usesRelay, let serverPeer {
+            enet_peer_disconnect_later(serverPeer, 0)
+        } else if role == .host {
             for state in peers.values {
-                enet_peer_disconnect_later(state.peer, 0)
+                if let peer = state.peer { enet_peer_disconnect_later(peer, 0) }
             }
         } else if let serverPeer {
             enet_peer_disconnect_later(serverPeer, 0)
@@ -744,7 +1151,9 @@ public final class MultiplayerSession {
 
     private func checkGracefulShutdown() {
         guard running, stopping else { return }
-        let disconnected = role == .host ? peers.isEmpty : serverPeer == nil
+        let disconnected = usesRelay
+            ? serverPeer == nil
+            : (role == .host ? peers.isEmpty : serverPeer == nil)
         let timedOut = DispatchTime.now().uptimeNanoseconds >= (gracefulShutdownDeadline ?? 0)
         if disconnected || timedOut {
             shutDownNetwork()
@@ -760,7 +1169,9 @@ public final class MultiplayerSession {
         running = false
         if !stopping {
             if let serverPeer { enet_peer_disconnect(serverPeer, 0) }
-            for state in peers.values { enet_peer_disconnect(state.peer, 0) }
+            for state in peers.values {
+                if let peer = state.peer { enet_peer_disconnect(peer, 0) }
+            }
             if let host { enet_host_flush(host) }
         }
         serverPeer = nil
@@ -784,7 +1195,9 @@ public final class MultiplayerSession {
     private func forceShutdownNetwork() {
         guard running || ownsRuntime else { return }
         if let serverPeer { enet_peer_disconnect_now(serverPeer, 0) }
-        for state in peers.values { enet_peer_disconnect_now(state.peer, 0) }
+        for state in peers.values {
+            if let peer = state.peer { enet_peer_disconnect_now(peer, 0) }
+        }
         stopping = true
         shutDownNetwork()
     }

@@ -1,4 +1,5 @@
 import Foundation
+import CSharedUI
 import MiniRTSCore
 
 #if os(Windows)
@@ -28,6 +29,40 @@ func squaredDistance(_ lhs: SIMD3<Float>, _ rhs: SIMD3<Float>) -> Float {
     let dx = lhs.x - rhs.x
     let dz = lhs.z - rhs.z
     return dx * dx + dz * dz
+}
+
+func testSharedUILayoutMatchesReferenceCanvas() {
+    let resources = mrts_ui_game_resource_bar(900, 900)
+    eq(resources.x, 14, "resource bar x")
+    eq(resources.y, 14, "resource bar y")
+    eq(resources.width, 674, "resource bar width")
+    eq(resources.height, 54, "resource bar height")
+
+    let minimap = mrts_ui_game_minimap(900, 900)
+    eq(minimap.x, 702, "minimap x")
+    eq(minimap.y, 14, "minimap y")
+    eq(minimap.width, 184, "minimap width")
+
+    let panel = mrts_ui_game_bottom_panel(900, 900)
+    eq(panel.x, 14, "bottom panel x")
+    eq(panel.y, 666, "bottom panel y")
+    eq(panel.width, 872, "bottom panel width")
+    eq(panel.height, 220, "bottom panel height")
+
+    let firstAction = mrts_ui_game_action_button(900, 900, 0)
+    let lastAction = mrts_ui_game_action_button(900, 900, 15)
+    check("HUD actions start inside bottom panel", firstAction.x >= panel.x && firstAction.y >= panel.y)
+    check(
+        "HUD actions end inside bottom panel",
+        lastAction.x + lastAction.width <= panel.x + panel.width &&
+            lastAction.y + lastAction.height <= panel.y + panel.height
+    )
+
+    let trade = mrts_ui_diplomacy_execute_trade()
+    eq(trade.x, 232, "shared diplomacy trade x")
+    eq(trade.y, 414, "shared diplomacy trade y")
+    eq(trade.width, 238, "shared diplomacy trade width")
+    eq(trade.height, 36, "shared diplomacy trade height")
 }
 
 func testProtocolConstants() {
@@ -396,6 +431,100 @@ func testENetLoopback() {
     })
     check("match end waits for final snapshot", !exposedMatchEndBeforeFinalSnapshot)
     eq(receivedMatchEnd?.finalFrame, 900, "match end final frame")
+}
+
+func testRelayPacketRoundTrip() {
+    let payload = Data("relay-payload".utf8)
+    let packet = RelayPacket(kind: .toClient, peerID: 42, payload: payload)
+    guard let encoded = packet.encoded else {
+        check("relay packet encodes", false)
+        return
+    }
+    eq(RelayPacket(data: encoded), packet, "relay packet round-trips")
+    check("relay packet rejects truncated data", RelayPacket(data: encoded.dropLast()) == nil)
+    check("relay room code normalizes", RelayProtocol.normalizedRoomCode(" abcd23 ") == "ABCD23")
+    check("relay room code validates alphabet", RelayProtocol.isValidRoomCode("TEST2345"))
+    check("relay room code rejects ambiguous characters", !RelayProtocol.isValidRoomCode("ROOM1234"))
+    let generated = RelayProtocol.makeRoomCode()
+    check("relay generates a valid room code", RelayProtocol.isValidRoomCode(generated))
+}
+
+func testENetRelayLoopback() {
+    var relay: RelayServer?
+    var selectedPort: UInt16?
+    for candidate in UInt16(37_830)...UInt16(37_850) {
+        if let server = RelayServer(port: candidate, maximumRooms: 4) {
+            relay = server
+            selectedPort = candidate
+            break
+        }
+    }
+    guard let relay, let selectedPort else {
+        check("relay loopback finds a free UDP port", false)
+        return
+    }
+    defer { relay.stopImmediately() }
+
+    guard let host = MultiplayerSession.relayHost(
+        server: "127.0.0.1",
+        port: selectedPort,
+        roomCode: "TEST2345"
+    ) else {
+        check("relay host starts", false)
+        return
+    }
+    defer { host.stopImmediately() }
+    check("relay host registers room", waitUntil(timeout: 2) {
+        host.activeRoomCode == "TEST2345"
+    })
+
+    guard let client = MultiplayerSession.relayClient(
+        server: "127.0.0.1",
+        port: selectedPort,
+        roomCode: "TEST2345"
+    ) else {
+        check("relay client starts", false)
+        return
+    }
+    defer { client.stopImmediately() }
+    check("relay application handshake completes", waitUntil(timeout: 2) {
+        client.statusText.contains("connesso") || client.statusText.contains("Client Internet")
+    })
+
+    let sentCommand = MultiplayerCommand(kind: "move", units: [0], x: 8, z: 9)
+    client.sendCommand(sentCommand)
+    var receivedCommand: MultiplayerCommand?
+    check("relay forwards reliable command", waitUntil(timeout: 2) {
+        receivedCommand = host.drainCommands().last ?? receivedCommand
+        return receivedCommand != nil
+    })
+    eq(receivedCommand, sentCommand, "relay command payload")
+
+    host.sendSnapshot(maximumSnapshot(frame: 654))
+    var receivedSnapshot: MultiplayerSnapshot?
+    check("relay forwards fragmented snapshot", waitUntil(timeout: 5) {
+        receivedSnapshot = client.drainSnapshots().last ?? receivedSnapshot
+        return receivedSnapshot?.frame == 654
+    })
+    eq(receivedSnapshot?.units.count, MultiplayerProtocol.maxSnapshotUnits, "relay snapshot payload")
+
+    guard let rejected = MultiplayerSession.relayClient(
+        server: "127.0.0.1",
+        port: selectedPort,
+        roomCode: "WRNG2345"
+    ) else {
+        check("unknown-room relay client starts transport", false)
+        return
+    }
+    defer { rejected.stopImmediately() }
+    check("relay rejects an unknown room", waitUntil(timeout: 2) {
+        rejected.statusText.contains("rifiutato")
+    })
+
+    host.stopImmediately()
+    check("relay closes clients when the room host leaves", waitUntil(timeout: 2) {
+        client.statusText.contains("disconnesso")
+    })
 }
 
 func testImmediateStopReleasesHostPort() {
@@ -1596,6 +1725,7 @@ func testContinuousProductionRepeatsAndSynchronizes() {
 }
 
 print("Running multiplayer protocol tests...")
+testSharedUILayoutMatchesReferenceCanvas()
 testProtocolConstants()
 testCommandInitializerKeepsLegacyDefaults()
 testCommandValidationRejectsMalformedValues()
@@ -1604,6 +1734,8 @@ testEnvelopeRequiresCurrentVersionAndOnePayload()
 testSnapshotValidationRejectsUnsafeState()
 testSnapshotEnvelopeRoundTripsEveryStateField()
 testENetLoopback()
+testRelayPacketRoundTrip()
+testENetRelayLoopback()
 testImmediateStopReleasesHostPort()
 testMaximumSnapshotFitsPayload()
 testSharedWorldIsDeterministic()

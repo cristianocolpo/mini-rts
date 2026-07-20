@@ -5,6 +5,11 @@ let package = Package(
     platforms: [.macOS(.v13)],
     targets: [
         .target(
+            name: "CSharedUI",
+            path: "Sources/CSharedUI",
+            publicHeadersPath: "include"
+        ),
+        .target(
             name: "CENet",
             path: "Vendor/ENet",
             exclude: [
@@ -31,6 +36,7 @@ let package = Package(
         ),
         .target(
             name: "CWindowsFrontend",
+            dependencies: ["CSharedUI"],
             path: "Sources/CWindowsFrontend",
             publicHeadersPath: "include",
             linkerSettings: [
@@ -49,7 +55,7 @@ let package = Package(
         ),
         .executableTarget(
             name: "MiniRTS",
-            dependencies: ["MiniRTSCore"],
+            dependencies: ["MiniRTSCore", "CSharedUI"],
             resources: [.process("Shaders.metal"), .process("Assets")],
             linkerSettings: [.linkedFramework("AVFoundation"), .linkedLibrary("sqlite3")]
         ),
@@ -59,8 +65,13 @@ let package = Package(
             path: "Sources/MiniRTSWindows"
         ),
         .executableTarget(
-            name: "ProtocolTests",
+            name: "MiniRTSRelay",
             dependencies: ["MiniRTSCore"],
+            path: "Sources/MiniRTSRelay"
+        ),
+        .executableTarget(
+            name: "ProtocolTests",
+            dependencies: ["MiniRTSCore", "CSharedUI"],
             path: "Tests/MiniRTSCoreTests"
         ),
         .executableTarget(

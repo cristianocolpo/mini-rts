@@ -1,6 +1,25 @@
 import AppKit
+import CSharedUI
 import MetalKit
 import simd
+
+func appKitRect(_ rect: MRTSUIRect) -> NSRect {
+    NSRect(
+        x: CGFloat(rect.x),
+        y: CGFloat(rect.y),
+        width: CGFloat(rect.width),
+        height: CGFloat(rect.height)
+    )
+}
+
+func appKitFrame(_ rect: MRTSUIRect, parentHeight: CGFloat) -> NSRect {
+    NSRect(
+        x: CGFloat(rect.x),
+        y: parentHeight - CGFloat(rect.y + rect.height),
+        width: CGFloat(rect.width),
+        height: CGFloat(rect.height)
+    )
+}
 
 final class FPSGraphView: NSView {
     weak var stats: FPSStats?
@@ -1057,28 +1076,28 @@ final class DiplomacyPanelView: NSView {
     }
 
     func factionCardRect(_ row: Int) -> NSRect {
-        NSRect(x: 16, y: 116 + CGFloat(row) * 91, width: 188, height: 82)
+        appKitRect(mrts_ui_diplomacy_faction_card(Int32(row)))
     }
     func relationButtonRect(_ status: DiplomaticStatus) -> NSRect {
         let index = DiplomaticStatus.allCases.firstIndex(of: status) ?? 0
-        return NSRect(x: 368 + CGFloat(index) * 112, y: 142, width: 104, height: 30)
+        return appKitRect(mrts_ui_diplomacy_relation_button(Int32(index)))
     }
     func offerResourceRect(_ kind: Int) -> NSRect {
-        NSRect(x: 232 + CGFloat(kind) * 58, y: 252, width: 52, height: 58)
+        appKitRect(mrts_ui_diplomacy_offer_resource(Int32(kind)))
     }
     func requestResourceRect(_ kind: Int) -> NSRect {
-        NSRect(x: 502 + CGFloat(kind) * 58, y: 252, width: 52, height: 58)
+        appKitRect(mrts_ui_diplomacy_request_resource(Int32(kind)))
     }
-    func offerMinusRect() -> NSRect { NSRect(x: 232, y: 330, width: 38, height: 34) }
-    func offerPlusRect() -> NSRect { NSRect(x: 426, y: 330, width: 38, height: 34) }
-    func requestMinusRect() -> NSRect { NSRect(x: 502, y: 330, width: 38, height: 34) }
-    func requestPlusRect() -> NSRect { NSRect(x: 696, y: 330, width: 38, height: 34) }
-    func offerMapRect() -> NSRect { NSRect(x: 232, y: 374, width: 112, height: 28) }
-    func offerTributeRect() -> NSRect { NSRect(x: 352, y: 374, width: 112, height: 28) }
-    func requestMapRect() -> NSRect { NSRect(x: 502, y: 374, width: 112, height: 28) }
-    func requestTributeRect() -> NSRect { NSRect(x: 622, y: 374, width: 112, height: 28) }
-    func executeTradeRect() -> NSRect { NSRect(x: 232, y: 414, width: 238, height: 36) }
-    func executeTreatyRect() -> NSRect { NSRect(x: 496, y: 414, width: 238, height: 36) }
+    func offerMinusRect() -> NSRect { appKitRect(mrts_ui_diplomacy_offer_minus()) }
+    func offerPlusRect() -> NSRect { appKitRect(mrts_ui_diplomacy_offer_plus()) }
+    func requestMinusRect() -> NSRect { appKitRect(mrts_ui_diplomacy_request_minus()) }
+    func requestPlusRect() -> NSRect { appKitRect(mrts_ui_diplomacy_request_plus()) }
+    func offerMapRect() -> NSRect { appKitRect(mrts_ui_diplomacy_offer_map()) }
+    func offerTributeRect() -> NSRect { appKitRect(mrts_ui_diplomacy_offer_tribute()) }
+    func requestMapRect() -> NSRect { appKitRect(mrts_ui_diplomacy_request_map()) }
+    func requestTributeRect() -> NSRect { appKitRect(mrts_ui_diplomacy_request_tribute()) }
+    func executeTradeRect() -> NSRect { appKitRect(mrts_ui_diplomacy_execute_trade()) }
+    func executeTreatyRect() -> NSRect { appKitRect(mrts_ui_diplomacy_execute_treaty()) }
 
     func drawRelationButton(_ status: DiplomaticStatus, active: Bool) {
         let rect = relationButtonRect(status)
@@ -1185,6 +1204,38 @@ final class GameView: MTKView {
     var consoleKeyMonitor: Any?
     var diplomacyPanel: DiplomacyPanelView?
     let cameraEdgeMargin: CGFloat = 24
+
+    override func layout() {
+        super.layout()
+        let width = Int32(bounds.width.rounded(.down))
+        let height = Int32(bounds.height.rounded(.down))
+        renderer?.resourceBar?.frame = appKitFrame(
+            mrts_ui_game_resource_bar(width, height),
+            parentHeight: bounds.height
+        )
+        renderer?.unitSummary?.frame = appKitFrame(
+            mrts_ui_game_bottom_panel(width, height),
+            parentHeight: bounds.height
+        )
+        renderer?.minimap?.frame = appKitFrame(
+            mrts_ui_game_minimap(width, height),
+            parentHeight: bounds.height
+        )
+        if let fpsGraph = renderer?.fpsGraph {
+            let resource = mrts_ui_game_resource_bar(width, height)
+            let frame = MRTSUIRect(
+                x: 12,
+                y: resource.y + resource.height + 10,
+                width: 420,
+                height: 360
+            )
+            fpsGraph.frame = appKitFrame(frame, parentHeight: bounds.height)
+        }
+        diplomacyPanel?.frame = appKitFrame(
+            mrts_ui_game_diplomacy_panel(width, height),
+            parentHeight: bounds.height
+        )
+    }
     override var acceptsFirstResponder: Bool { true }
     static let attackCursor: NSCursor = {
         let size = NSSize(width: 28, height: 28)
@@ -1252,11 +1303,13 @@ final class GameView: MTKView {
         }
         updateEdgePan(at: point)
         renderer?.updateBuildPreview(at: point, in: bounds.size)
+        renderer?.updateEditorCursor(at: point, in: bounds.size)
         updateCursor(at: point)
     }
     override func mouseExited(with event: NSEvent) {
         renderer?.edgePanDirection = .zero
         renderer?.clearBuildPreview()
+        renderer?.editorCursorCell = -1
         NSCursor.arrow.set()
     }
     func updateEdgePan(at point: NSPoint) {
@@ -1417,19 +1470,8 @@ final class GameView: MTKView {
         }
         let panel = DiplomacyPanelView(frame: .zero)
         panel.renderer = renderer
-        panel.translatesAutoresizingMaskIntoConstraints = false
         addSubview(panel)
-        var constraints = [
-            panel.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -14),
-            panel.widthAnchor.constraint(equalToConstant: 760),
-            panel.heightAnchor.constraint(equalToConstant: 540)
-        ]
-        if let minimap = renderer?.minimap {
-            constraints.append(panel.topAnchor.constraint(equalTo: minimap.bottomAnchor, constant: 10))
-        } else {
-            constraints.append(panel.topAnchor.constraint(equalTo: topAnchor, constant: 76))
-        }
-        NSLayoutConstraint.activate(constraints)
         diplomacyPanel = panel
+        needsLayout = true
     }
 }

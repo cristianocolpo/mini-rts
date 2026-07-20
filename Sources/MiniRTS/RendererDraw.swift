@@ -83,8 +83,9 @@ extension Renderer {
             let heading = unitHeading(for: index)
             units[index].facing = heading
             let unit = units[index]
+            let groundY = terrainDisplayHeight(x: unit.position.x, z: unit.position.z)
             unitInstancesByKind[kind].append(UnitInstance(
-                offset: SIMD4<Float>(unit.position.x, unit.position.y, unit.position.z, heading),
+                offset: SIMD4<Float>(unit.position.x, unit.position.y + groundY, unit.position.z, heading),
                 tint: unitTint(for: unit, kind: kind),
                 animation: animation
             ))
@@ -264,8 +265,9 @@ extension Renderer {
         let progress = max(0, min(1, building.constructionProgress))
         let reveal = renderConstructionReveal(kind: building.kind, progress: progress)
         let meshHeight = buildingMeshHeights.indices.contains(meshIndex) ? buildingMeshHeights[meshIndex] : Renderer.buildingHeight
+        let groundY = terrainDisplayHeight(x: building.position.x, z: building.position.z)
         return BuildingInstance(
-            offset: SIMD4<Float>(building.position.x, building.position.y, building.position.z, building.rotationY),
+            offset: SIMD4<Float>(building.position.x, building.position.y + groundY, building.position.z, building.rotationY),
             tint: buildingTint(for: building),
             construction: SIMD4<Float>(meshHeight * reveal, progress, reveal, 0)
         )
@@ -278,8 +280,11 @@ extension Renderer {
             guard isRenderVisible(resource.position, radius: 3, viewProjection: viewProjection, aspect: aspect) else { continue }
             let style = Renderer.clampedResourceStyle(resource.style)
             let animationPhase = style == Renderer.resourceFishShoal ? Float(index + 1) : 0
+            let groundY = style == Renderer.resourceFishShoal
+                ? 0
+                : terrainDisplayHeight(x: resource.position.x, z: resource.position.z)
             resourceInstancesByStyle[style].append(Instance(
-                offset: SIMD4<Float>(resource.position.x, resource.position.y, resource.position.z, animationPhase),
+                offset: SIMD4<Float>(resource.position.x, groundY, resource.position.z, animationPhase),
                 tint: Renderer.resourceTint(kind: resource.kind, amount: resource.amount)
             ))
         }
@@ -287,42 +292,6 @@ extension Renderer {
             resourceInstanceCounts[style] = resourceInstancesByStyle[style].count
             writeInstances(resourceInstancesByStyle[style], to: resourceInstanceBuffers[style][renderBufferIndex])
         }
-    }
-    func updateShadowBuffer(viewProjection: simd_float4x4? = nil, aspect: Float = 1) {
-        shadowInstances.removeAll(keepingCapacity: true)
-        let frameBuffer = shadowInstanceBuffers[renderBufferIndex]
-        for index in liveUnitIndices {
-            let unit = units[index]
-            guard unit.health > 0 && unit.garrisonedIn < 0 else { continue }
-            guard isRenderVisible(unit.position, radius: 2, viewProjection: viewProjection, aspect: aspect) else { continue }
-            let scale: Float = unit.kind == 2 ? 1.08 : (unit.kind == 3 ? 0.96 : 0.62)
-            shadowInstances.append(Instance(
-                offset: SIMD4<Float>(unit.position.x + scale * 0.25, unit.position.y + 0.018, unit.position.z + scale * 0.18, scale),
-                tint: SIMD4<Float>(1, 1, 1, 0.38)
-            ))
-        }
-        for building in buildings where building.health > 0 {
-            guard isRenderVisible(building.position, radius: 8, viewProjection: viewProjection, aspect: aspect) else { continue }
-            let baseScale: Float = building.kind == Renderer.fieldKind ? 1.75 : 2.45
-            let progress = max(0, min(1, building.constructionProgress))
-            let reveal = renderConstructionReveal(kind: building.kind, progress: progress)
-            let scale = baseScale * (0.40 + reveal * 0.60)
-            let alpha = 0.10 + progress * 0.24
-            shadowInstances.append(Instance(
-                offset: SIMD4<Float>(building.position.x + 0.48, building.position.y + 0.014, building.position.z + 0.36, scale),
-                tint: SIMD4<Float>(1, 1, 1, alpha)
-            ))
-        }
-        for resource in resourceNodes where resource.amount > 0 {
-            if resource.style == Renderer.resourceFishShoal { continue }
-            guard isRenderVisible(resource.position, radius: 3, viewProjection: viewProjection, aspect: aspect) else { continue }
-            shadowInstances.append(Instance(
-                offset: SIMD4<Float>(resource.position.x + 0.24, resource.position.y + 0.014, resource.position.z + 0.18, 1.25),
-                tint: SIMD4<Float>(1, 1, 1, 0.30)
-            ))
-        }
-        shadowInstanceCount = shadowInstances.count
-        writeInstances(shadowInstances, to: frameBuffer)
     }
     func isRenderVisible(_ position: SIMD3<Float>, radius: Float, viewProjection: simd_float4x4?, aspect: Float) -> Bool {
         guard let viewProjection else { return true }
@@ -332,20 +301,30 @@ extension Renderer {
         return clip.x >= -clip.w - marginX && clip.x <= clip.w + marginX
             && clip.y >= -clip.w - marginY && clip.y <= clip.w + marginY
     }
+    func updateEditorCursor(at point: NSPoint, in size: CGSize) {
+        guard mapEditorEnabled else { editorCursorCell = -1; return }
+        let ray = makeRay(from: point, in: size)
+        guard let hit = rayHitsPlane(origin: ray.origin, direction: ray.direction) else {
+            editorCursorCell = -1
+            return
+        }
+        editorCursorCell = Renderer.cellFor(hit)
+    }
     func updateTerrainBuffer() {
         terrainBufferIndex = renderBufferIndex
-        terrainTileInstances.removeAll(keepingCapacity: true)
         waterInstances.removeAll(keepingCapacity: true)
         mapObstacleInstances.removeAll(keepingCapacity: true)
         resetTerrainVisualMaterials()
         paintTerrainVisualMaterials()
+        terrainVertexHeights = Renderer.makeTerrainVertexHeights(heights: terrainHeights, water: terrainWater)
         for cell in 0..<Renderer.cellCount {
             let packedHeight = UInt32(UInt8(bitPattern: Int8(clamping: terrainHeights[cell])))
             minimapTerrainCells[cell] = packedHeight
                 | (terrainWater[cell] ? 1 << 8 : 0)
                 | (terrainObstacles[cell] > 0 ? 1 << 9 : 0)
+            let material = terrainTileMaterial(cell)
+            terrainMaterialCodes[cell] = UInt8(terrainTileCode(col: material.col, row: material.row))
             let center = Renderer.cellCenter(cell)
-            appendTerrainTile(cell, center: center)
             if terrainWater[cell] {
                 let depth = waterDepthFactor(cell)
                 waterInstances.append(Instance(
@@ -354,27 +333,56 @@ extension Renderer {
                 ))
             }
             if terrainObstacles[cell] > 0 {
-                mapObstacleInstances.append(Instance(offset: SIMD4<Float>(center.x, 0, center.z, 0), tint: Renderer.mapObstacleTint()))
+                let y = terrainDisplayHeight(x: center.x, z: center.z)
+                mapObstacleInstances.append(Instance(offset: SIMD4<Float>(center.x, y, center.z, 0), tint: Renderer.mapObstacleTint()))
             }
         }
+        rebuildTerrainMesh()
         waterInstanceCount = waterInstances.count
         mapObstacleInstanceCount = mapObstacleInstances.count
         writeInstances(waterInstances, to: waterInstanceBuffers[terrainBufferIndex])
         writeInstances(mapObstacleInstances, to: mapObstacleInstanceBuffers[terrainBufferIndex])
-        terrainTileInstanceCount = terrainTileInstances.count
-        writeTexturedInstances(terrainTileInstances, to: terrainTileInstanceBuffers[terrainBufferIndex])
+        terrainMaterialCodes.withUnsafeBytes {
+            let buffer = terrainMaterialBuffers[terrainBufferIndex]
+            buffer.contents().copyMemory(from: $0.baseAddress!, byteCount: $0.count)
+            didModify(buffer, byteCount: $0.count)
+        }
         terrainBufferDirty = false
     }
-    func appendTerrainTile(_ cell: Int, center: SIMD3<Float>) {
-        let material = terrainTileMaterial(cell)
-        let y = terrainTileHeight(cell)
-        terrainTileInstances.append(TexturedInstance(
-            offset: SIMD4<Float>(center.x, y, center.z, 0),
-            atlasRect: terrainAtlasRect(col: material.col, row: material.row, variant: terrainTileVariant(cell))
-        ))
+    func rebuildTerrainMesh() {
+        let vertexGrid = Renderer.terrainVertexGridSize
+        func heightAt(_ vx: Int, _ vz: Int) -> Float {
+            let x = min(vertexGrid - 1, max(0, vx))
+            let z = min(vertexGrid - 1, max(0, vz))
+            return terrainVertexHeights[z * vertexGrid + x]
+        }
+        for vz in 0..<vertexGrid {
+            for vx in 0..<vertexGrid {
+                let height = terrainVertexHeights[vz * vertexGrid + vx]
+                let normal = simd_normalize(SIMD3<Float>(
+                    heightAt(vx - 1, vz) - heightAt(vx + 1, vz),
+                    2 * Renderer.cellSize,
+                    heightAt(vx, vz - 1) - heightAt(vx, vz + 1)
+                ))
+                let x = -Renderer.terrainHalf + Float(vx) * Renderer.cellSize
+                let z = -Renderer.terrainHalf + Float(vz) * Renderer.cellSize
+                terrainVertices[vz * vertexGrid + vx] = TerrainVertex(
+                    position: SIMD4<Float>(x, height, z, 1),
+                    normal: SIMD4<Float>(normal.x, normal.y, normal.z, 0)
+                )
+            }
+        }
+        terrainVertices.withUnsafeBytes {
+            let buffer = terrainVertexBuffers[terrainBufferIndex]
+            buffer.contents().copyMemory(from: $0.baseAddress!, byteCount: $0.count)
+            didModify(buffer, byteCount: $0.count)
+        }
+    }
+    func terrainDisplayHeight(x: Float, z: Float) -> Float {
+        Renderer.sampleVertexHeights(terrainVertexHeights, x: x, z: z)
     }
     func terrainTileMaterial(_ cell: Int) -> (col: Int, row: Int) {
-        if terrainWater[cell] { return (2, 1) }
+        if terrainWater[cell] { return (3, 1) }
         if terrainObstacles[cell] > 0 { return (0, 1) }
         let height = terrainHeights[cell]
         if height >= Renderer.mountainBlockHeight {
@@ -391,29 +399,6 @@ extension Renderer {
         if vegetation > 0.70 { return (1, 2) }
         if vegetation < 0.25 { return (0, 2) }
         return (0, 0)
-    }
-    func terrainTileHeight(_ cell: Int) -> Float {
-        if terrainWater[cell] { return -0.035 }
-        let height = terrainHeights[cell]
-        if height > 0 { return Float(min(Renderer.terrainMaxHeight, height)) * Renderer.terrainStep + 0.006 }
-        if height < 0 { return -0.012 }
-        return 0.004
-    }
-    func terrainAtlasRect(col: Int, row: Int, variant: Int) -> SIMD4<Float> {
-        let tile: Float = 0.25
-        let inset: Float = 0.0035
-        let u0 = Float(col) * tile + inset
-        let v0 = Float(row) * tile + inset
-        let u1 = Float(col + 1) * tile - inset
-        let v1 = Float(row + 1) * tile - inset
-        let startU = variant & 1 != 0 ? u1 : u0
-        let startV = variant & 2 != 0 ? v1 : v0
-        let width = variant & 1 != 0 ? u0 - u1 : u1 - u0
-        let height = variant & 2 != 0 ? v0 - v1 : v1 - v0
-        return SIMD4<Float>(startU, startV, width, height)
-    }
-    func terrainTileVariant(_ cell: Int) -> Int {
-        0
     }
     func terrainVisualHash(_ cell: Int) -> Int {
         let x = Renderer.cellX(cell)
@@ -709,7 +694,8 @@ extension Renderer {
     func appendHealthBar(for unit: Unit, basis: (eye: SIMD3<Float>, right: SIMD3<Float>, up: SIMD3<Float>, forward: SIMD3<Float>)) {
         let health = min(1, max(0, unit.health))
         let heights: [Float] = [1.42, 1.50, 1.42, 2.08]
-        let center = unit.position + SIMD3<Float>(0, heights[Renderer.clampedUnitKind(unit.kind)], 0)
+        let groundY = terrainDisplayHeight(x: unit.position.x, z: unit.position.z)
+        let center = unit.position + SIMD3<Float>(0, heights[Renderer.clampedUnitKind(unit.kind)] + groundY, 0)
         let towardCamera = -basis.forward * 0.02
         let fillWidth = 0.62 * health
         appendBillboardQuad(center: center + towardCamera, width: 0.70, height: 0.13, right: basis.right, up: basis.up, color: SIMD4<Float>(0.04, 0.04, 0.04, 1))
@@ -719,7 +705,8 @@ extension Renderer {
     }
     func appendCarryIndicator(for unit: Unit, basis: (eye: SIMD3<Float>, right: SIMD3<Float>, up: SIMD3<Float>, forward: SIMD3<Float>)) {
         let kind = max(0, min(Renderer.resourceTypeCount - 1, unit.carryingKind))
-        let center = unit.position + SIMD3<Float>(0, 1.66, 0)
+        let groundY = terrainDisplayHeight(x: unit.position.x, z: unit.position.z)
+        let center = unit.position + SIMD3<Float>(0, 1.66 + groundY, 0)
         let towardCamera = -basis.forward * 0.03
         appendCarryQuad(center: center + towardCamera, width: 0.34, height: 0.22, right: basis.right, up: basis.up, color: SIMD4<Float>(0.02, 0.02, 0.02, 0.86))
         appendCarryQuad(center: center + towardCamera * 2, width: 0.22, height: 0.13, right: basis.right, up: basis.up, color: Renderer.resourceColor(kind))
@@ -1001,14 +988,6 @@ extension Renderer {
             didModify(buffer, byteCount: $0.count)
         }
     }
-    func writeTexturedInstances(_ instances: [TexturedInstance], to buffer: MTLBuffer) {
-        guard !instances.isEmpty else { return }
-        instances.withUnsafeBytes {
-            guard $0.count <= buffer.length else { assertionFailure("Textured instance buffer capacity exceeded"); return }
-            buffer.contents().copyMemory(from: $0.baseAddress!, byteCount: $0.count)
-            didModify(buffer, byteCount: $0.count)
-        }
-    }
     func didModify(_ buffer: MTLBuffer, byteCount: Int) {
         if buffer.storageMode == .managed {
             buffer.didModifyRange(0..<byteCount)
@@ -1225,6 +1204,205 @@ extension Renderer {
             SIMD4<Float>(0, 0, near * z, 1)
         ))
     }
+    func makeLightViewProjection(lightDirection: SIMD3<Float>, aspect: Float) -> simd_float4x4 {
+        let coverage = cameraHeight * 0.5 * sqrt(aspect * aspect + 1) + 26
+        let radius = min(Renderer.terrainHalf * 1.5, coverage)
+        let target = SIMD3<Float>(cameraCenter.x, 0, cameraCenter.z)
+        let eye = target + lightDirection * 140
+        let view = Renderer.lookAt(eye: eye, target: target)
+        let projection = Renderer.orthographic(width: radius * 2, height: radius * 2, near: 1, far: 320)
+        var lightViewProjection = projection * view
+        let halfTexels = Float(Renderer.shadowMapSize) * 0.5
+        let origin = lightViewProjection * SIMD4<Float>(0, 0, 0, 1)
+        let snappedX = (origin.x * halfTexels).rounded() / halfTexels
+        let snappedY = (origin.y * halfTexels).rounded() / halfTexels
+        lightViewProjection.columns.3.x += snappedX - origin.x
+        lightViewProjection.columns.3.y += snappedY - origin.y
+        return lightViewProjection
+    }
+    func encodeShadowPass(
+        _ commandBuffer: MTLCommandBuffer,
+        uniforms mainUniforms: Uniforms,
+        terrainUniforms mainTerrainUniforms: TerrainUniforms,
+        lightViewProjection: simd_float4x4
+    ) {
+        let passDescriptor = MTLRenderPassDescriptor()
+        passDescriptor.depthAttachment.texture = shadowMapTexture
+        passDescriptor.depthAttachment.loadAction = .clear
+        passDescriptor.depthAttachment.storeAction = .store
+        passDescriptor.depthAttachment.clearDepth = 1
+        guard let encoder = commandBuffer.makeRenderCommandEncoder(descriptor: passDescriptor) else { return }
+        encoder.label = "Shadow map pass"
+        encoder.setDepthStencilState(depthState)
+        encoder.setDepthBias(0.015, slopeScale: 5, clamp: 0.06)
+        encoder.setCullMode(.none)
+        var terrainUniforms = mainTerrainUniforms
+        terrainUniforms.viewProjection = lightViewProjection
+        encoder.setRenderPipelineState(terrainShadowPipeline)
+        encoder.setVertexBytes(&terrainUniforms, length: MemoryLayout<TerrainUniforms>.stride, index: 1)
+        encoder.setVertexBuffer(terrainVertexBuffers[terrainBufferIndex], offset: 0, index: 0)
+        encoder.drawIndexedPrimitives(
+            type: .triangle,
+            indexCount: terrainIndexCount,
+            indexType: .uint32,
+            indexBuffer: terrainIndexBuffer,
+            indexBufferOffset: 0
+        )
+        var uniforms = mainUniforms
+        uniforms.viewProjection = lightViewProjection
+        encoder.setRenderPipelineState(buildingShadowPipeline)
+        encoder.setVertexBytes(&uniforms, length: MemoryLayout<Uniforms>.stride, index: 1)
+        for meshIndex in 0..<Renderer.buildingMeshCount where buildingInstanceCounts[meshIndex] > 0 {
+            encoder.setVertexBuffer(buildingBuffers[meshIndex], offset: 0, index: 0)
+            encoder.setVertexBuffer(buildingInstanceBuffers[meshIndex][renderBufferIndex], offset: 0, index: 2)
+            encoder.drawIndexedPrimitives(
+                type: .triangle,
+                indexCount: buildingIndexCounts[meshIndex],
+                indexType: .uint16,
+                indexBuffer: buildingIndexBuffers[meshIndex],
+                indexBufferOffset: 0,
+                instanceCount: buildingInstanceCounts[meshIndex]
+            )
+        }
+        encoder.setRenderPipelineState(unitShadowPipeline)
+        let unitLOD = activeUnitLOD
+        for kind in 0..<Renderer.unitTypeCount where unitInstanceCounts[kind] > 0 {
+            var unitUniforms = UnitUniforms(
+                viewProjection: lightViewProjection,
+                lightDirection: mainUniforms.lightDirection,
+                cameraPosition: mainUniforms.cameraPosition,
+                parameters: SIMD4<Float>(Float(unitVertexCounts[unitLOD][kind]), 0, 0, 0),
+                lightViewProjection: lightViewProjection
+            )
+            encoder.setVertexBytes(&unitUniforms, length: MemoryLayout<UnitUniforms>.stride, index: 1)
+            encoder.setVertexBuffer(unitBuffers[unitLOD][kind], offset: 0, index: 0)
+            encoder.setVertexBuffer(unitInstanceBuffers[kind][renderBufferIndex], offset: 0, index: 2)
+            encoder.drawIndexedPrimitives(
+                type: .triangle,
+                indexCount: unitIndexCounts[unitLOD][kind],
+                indexType: .uint16,
+                indexBuffer: unitIndexBuffers[unitLOD][kind],
+                indexBufferOffset: 0,
+                instanceCount: unitInstanceCounts[kind]
+            )
+        }
+        encoder.setRenderPipelineState(basicShadowPipeline)
+        encoder.setVertexBytes(&uniforms, length: MemoryLayout<Uniforms>.stride, index: 1)
+        for style in 0..<Renderer.resourceStyleCount
+        where style != Renderer.resourceFishShoal && resourceInstanceCounts[style] > 0 {
+            encoder.setVertexBuffer(resourceBuffers[style], offset: 0, index: 0)
+            encoder.setVertexBuffer(resourceInstanceBuffers[style][renderBufferIndex], offset: 0, index: 2)
+            encoder.drawPrimitives(
+                type: .triangle,
+                vertexStart: 0,
+                vertexCount: resourceVertexCounts[style],
+                instanceCount: resourceInstanceCounts[style]
+            )
+        }
+        if mapObstacleInstanceCount > 0 {
+            encoder.setVertexBuffer(mapObstacleBuffer, offset: 0, index: 0)
+            encoder.setVertexBuffer(mapObstacleInstanceBuffers[terrainBufferIndex], offset: 0, index: 2)
+            encoder.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: mapObstacleVertexCount, instanceCount: mapObstacleInstanceCount)
+        }
+        if !obstacleCells.isEmpty {
+            encoder.setVertexBuffer(obstacleCubeBuffer, offset: 0, index: 0)
+            encoder.setVertexBuffer(obstacleInstanceBuffer, offset: 0, index: 2)
+            encoder.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: 36, instanceCount: obstacleCells.count)
+        }
+        encoder.endEncoding()
+    }
+    func encodeReflectionPass(
+        _ commandBuffer: MTLCommandBuffer,
+        uniforms: Uniforms,
+        terrainUniforms: TerrainUniforms,
+        renderViewProjection: simd_float4x4,
+        renderAspect: Float
+    ) {
+        let reflectDesc = MTLRenderPassDescriptor()
+        reflectDesc.colorAttachments[0].texture = reflectionTexture
+        reflectDesc.colorAttachments[0].loadAction = .clear
+        reflectDesc.colorAttachments[0].storeAction = .store
+        reflectDesc.colorAttachments[0].clearColor = MTLClearColor(red: 0.22, green: 0.42, blue: 0.74, alpha: 1)
+        guard let encoder = commandBuffer.makeRenderCommandEncoder(descriptor: reflectDesc) else { return }
+        encoder.label = "Reflection pass"
+        let camera = cameraBasis()
+        let reflectedEye = SIMD3<Float>(camera.eye.x, -camera.eye.y, camera.eye.z)
+        let reflectedTarget = SIMD3<Float>(cameraCenter.x, 0, cameraCenter.z)
+        let reflectView = Renderer.lookAt(eye: reflectedEye, target: reflectedTarget)
+        let reflectProjection = Renderer.orthographic(width: cameraHeight * renderAspect, height: cameraHeight, near: 0.1, far: 260)
+        let reflectVP = reflectProjection * reflectView
+        var reflectTerrain = terrainUniforms
+        reflectTerrain.viewProjection = reflectVP
+        reflectTerrain.lightViewProjection = matrix_identity_float4x4
+        encoder.setRenderPipelineState(terrainReflectPipeline)
+        encoder.setVertexBytes(&reflectTerrain, length: MemoryLayout<TerrainUniforms>.stride, index: 1)
+        encoder.setFragmentBytes(&reflectTerrain, length: MemoryLayout<TerrainUniforms>.stride, index: 1)
+        encoder.setFragmentBuffer(terrainMaterialBuffers[terrainBufferIndex], offset: 0, index: 2)
+        encoder.setVertexBuffer(terrainVertexBuffers[terrainBufferIndex], offset: 0, index: 0)
+        encoder.setFragmentTexture(terrainLayerTexture, index: 0)
+        encoder.setFragmentTexture(shadowMapTexture, index: 3)
+        encoder.drawIndexedPrimitives(type: .triangle, indexCount: terrainIndexCount, indexType: .uint32, indexBuffer: terrainIndexBuffer, indexBufferOffset: 0)
+        encoder.endEncoding()
+    }
+    func updateGrassBuffer(viewProjection: simd_float4x4?, aspect: Float) {
+        var instances: [GrassInstance] = []
+        instances.reserveCapacity(Renderer.cellCount / 6)
+        for cell in 0..<Renderer.cellCount {
+            guard !terrainWater[cell] && terrainHeights[cell] == 0 && terrainObstacles[cell] == 0 else { continue }
+            let material = terrainMaterialCodes[Int(cell)]
+            guard material == 0 || material == 6 || material == 7 else { continue }
+            let cx = Renderer.cellX(cell)
+            let cz = Renderer.cellZ(cell)
+            let seed = abs((cx &* 73856093) ^ (cz &* 19349663))
+            let vegetation = Renderer.smoothTerrainNoise(x: cx, z: cz, scale: 3, seed: 71)
+            guard vegetation > 0.38 else { continue }
+            let center = Renderer.cellCenter(cell)
+            guard isRenderVisible(SIMD3<Float>(center.x, 0, center.z), radius: 2, viewProjection: viewProjection, aspect: aspect) else { continue }
+            let h = terrainDisplayHeight(x: center.x, z: center.z)
+            let count = Int(abs(seed) % 5) + 3
+            for i in 0..<count {
+                let rand1 = Float((seed ^ (i &* 17_349_667)) & 0xFFFF) / 65535
+                let rand2 = Float((seed ^ (i &* 91_334_729)) & 0xFFFF) / 65535
+                let ox = (rand1 - 0.5) * Renderer.cellSize * 0.9
+                let oz = (rand2 - 0.5) * Renderer.cellSize * 0.9
+                let rotation = rand1 * Float.pi * 2
+                let scale = 0.6 + rand2 * 0.7
+                let color = 0.7 + rand2 * 0.5
+                instances.append(GrassInstance(
+                    offsetAndRotation: SIMD4<Float>(center.x + ox, h, center.z + oz, rotation),
+                    scaleAndColor: SIMD4<Float>(scale, scale * 0.75, scale, color)
+                ))
+            }
+        }
+        grassInstanceCount = instances.count
+        guard !instances.isEmpty else { return }
+        instances.withUnsafeBytes {
+            grassInstanceBuffer.contents().copyMemory(from: $0.baseAddress!, byteCount: $0.count)
+            didModify(grassInstanceBuffer, byteCount: $0.count)
+        }
+    }
+    func drawBrushCursorRing(encoder: MTLRenderCommandEncoder, uniforms: Uniforms) {
+        var u = uniforms
+        let center = Renderer.cellCenter(editorCursorCell)
+        let y = terrainDisplayHeight(x: center.x, z: center.z) + 0.06
+        let segments = 64
+        let radius = Float(mapBrushRadius) * Renderer.cellSize * 0.94
+        let color = SIMD4<Float>(1.0, 0.82, 0.18, 1)
+        var vertices: [Vertex] = []
+        vertices.reserveCapacity(segments + 1)
+        for i in 0...segments {
+            let angle = Float(i) / Float(segments) * Float.pi * 2
+            vertices.append(Vertex(center.x + cos(angle) * radius, y, center.z + sin(angle) * radius, color))
+        }
+        encoder.setRenderPipelineState(pipeline)
+        encoder.setDepthStencilState(depthState)
+        encoder.setVertexBytes(&u, length: MemoryLayout<Uniforms>.stride, index: 1)
+        encoder.setVertexBuffer(zeroInstanceBuffer, offset: 0, index: 2)
+        vertices.withUnsafeBytes {
+            encoder.setVertexBytes($0.baseAddress!, length: $0.count, index: 0)
+        }
+        encoder.drawPrimitives(type: .lineStrip, vertexStart: 0, vertexCount: vertices.count)
+    }
     func encodeGeneratedTextures(_ commandBuffer: MTLCommandBuffer) {
         guard let encoder = commandBuffer.makeComputeCommandEncoder() else { return }
         let fogSize = Renderer.fogTextureSize
@@ -1285,11 +1463,11 @@ extension Renderer {
         updateResourceBuffer(viewProjection: renderViewProjection, aspect: renderAspect)
         updateBuildingBuffers(viewProjection: renderViewProjection, aspect: renderAspect)
         updateUnitBuffers(viewProjection: renderViewProjection, aspect: renderAspect)
-        updateShadowBuffer(viewProjection: renderViewProjection, aspect: renderAspect)
         profiler.stop("units", sectionStart)
         sectionStart = profiler.start()
         updateHealthBarBuffer()
         updateCarryIndicatorBuffer()
+        updateGrassBuffer(viewProjection: renderViewProjection, aspect: renderAspect)
         profiler.stop("bars", sectionStart)
         if fogBufferDirty || frameIndex.isMultiple(of: Renderer.fogRefreshFrames) {
             sectionStart = profiler.start()
@@ -1309,18 +1487,21 @@ extension Renderer {
         sectionStart = profiler.start()
         let camera = cameraBasis()
         let lightDirection = simd_normalize(SIMD3<Float>(-0.46, 0.82, -0.34))
+        let lightViewProjection = makeLightViewProjection(lightDirection: lightDirection, aspect: renderAspect)
         var uniforms = Uniforms(
             viewProjection: renderViewProjection,
             offset: SIMD4<Float>(0, 0, 0, 0),
             lightDirection: SIMD4<Float>(lightDirection.x, lightDirection.y, lightDirection.z, 0),
             cameraPosition: SIMD4<Float>(camera.eye.x, camera.eye.y, camera.eye.z, 1),
-            lighting: SIMD4<Float>(renderTime, 0.72, 0.36, 0)
+            lighting: SIMD4<Float>(renderTime, 0.72, 0.36, 0),
+            lightViewProjection: lightViewProjection
         )
-        var texturedUniforms = TexturedUniforms(
-            viewProjection: uniforms.viewProjection,
-            offset: SIMD4<Float>(0, 0, 0, 0),
-            atlasRect: SIMD4<Float>(0, 0, 1, 1),
-            tint: SIMD4<Float>(1, 1, 1, 1)
+        var terrainUniforms = TerrainUniforms(
+            viewProjection: renderViewProjection,
+            lightViewProjection: lightViewProjection,
+            lightDirection: uniforms.lightDirection,
+            cameraPosition: uniforms.cameraPosition,
+            parameters: SIMD4<Float>(renderTime, Float(Renderer.gridSize), Renderer.cellSize, Renderer.terrainHalf)
         )
         guard let drawable = view.currentDrawable,
               let pass = view.currentRenderPassDescriptor,
@@ -1330,6 +1511,8 @@ extension Renderer {
             return
         }
         encodeGeneratedTextures(commandBuffer)
+        encodeShadowPass(commandBuffer, uniforms: uniforms, terrainUniforms: terrainUniforms, lightViewProjection: lightViewProjection)
+        encodeReflectionPass(commandBuffer, uniforms: uniforms, terrainUniforms: terrainUniforms, renderViewProjection: renderViewProjection, renderAspect: renderAspect)
         guard let encoder = commandBuffer.makeRenderCommandEncoder(descriptor: pass) else {
             inFlightSemaphore.signal()
             profiler.endFrame()
@@ -1344,23 +1527,26 @@ extension Renderer {
                 self?.profiler.recordSample("gpu", value: gpuDuration)
             }
         }
-        if terrainTileInstanceCount > 0 {
-            encoder.setRenderPipelineState(texturedPipeline)
-            encoder.setDepthStencilState(depthState)
-            encoder.setVertexBytes(&texturedUniforms, length: MemoryLayout<TexturedUniforms>.stride, index: 1)
-            encoder.setFragmentBytes(&texturedUniforms, length: MemoryLayout<TexturedUniforms>.stride, index: 1)
-            encoder.setVertexBuffer(terrainTileBuffer, offset: 0, index: 0)
-            encoder.setVertexBuffer(terrainTileInstanceBuffers[terrainBufferIndex], offset: 0, index: 2)
-            encoder.setFragmentTexture(terrainAtlasTexture, index: 0)
-            encoder.drawIndexedPrimitives(
-                type: .triangle,
-                indexCount: terrainTileIndexCount,
-                indexType: .uint16,
-                indexBuffer: terrainTileIndexBuffer,
-                indexBufferOffset: 0,
-                instanceCount: terrainTileInstanceCount
-            )
-        }
+        encoder.setFragmentTexture(shadowMapTexture, index: 3)
+        encoder.setRenderPipelineState(skyPipeline)
+        encoder.setDepthStencilState(fogDepthState)
+        encoder.setVertexBytes(&uniforms, length: MemoryLayout<Uniforms>.stride, index: 1)
+        encoder.setVertexBuffer(skyDomeBuffer, offset: 0, index: 0)
+        encoder.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: skyDomeVertexCount)
+        encoder.setRenderPipelineState(terrainPipeline)
+        encoder.setDepthStencilState(depthState)
+        encoder.setVertexBytes(&terrainUniforms, length: MemoryLayout<TerrainUniforms>.stride, index: 1)
+        encoder.setFragmentBytes(&terrainUniforms, length: MemoryLayout<TerrainUniforms>.stride, index: 1)
+        encoder.setFragmentBuffer(terrainMaterialBuffers[terrainBufferIndex], offset: 0, index: 2)
+        encoder.setVertexBuffer(terrainVertexBuffers[terrainBufferIndex], offset: 0, index: 0)
+        encoder.setFragmentTexture(terrainLayerTexture, index: 0)
+        encoder.drawIndexedPrimitives(
+            type: .triangle,
+            indexCount: terrainIndexCount,
+            indexType: .uint32,
+            indexBuffer: terrainIndexBuffer,
+            indexBufferOffset: 0
+        )
         if mapEditorEnabled {
             encoder.setRenderPipelineState(pipeline)
             encoder.setDepthStencilState(depthState)
@@ -1369,14 +1555,9 @@ extension Renderer {
             encoder.setVertexBuffer(zeroInstanceBuffer, offset: 0, index: 2)
             encoder.setVertexBuffer(gridBuffer, offset: 0, index: 0)
             encoder.drawPrimitives(type: .line, vertexStart: 0, vertexCount: gridVertexCount)
-        }
-        if shadowInstanceCount > 0 {
-            encoder.setRenderPipelineState(shadowPipeline)
-            encoder.setDepthStencilState(shadowDepthState)
-            encoder.setVertexBytes(&uniforms, length: MemoryLayout<Uniforms>.stride, index: 1)
-            encoder.setVertexBuffer(shadowBuffer, offset: 0, index: 0)
-            encoder.setVertexBuffer(shadowInstanceBuffers[renderBufferIndex], offset: 0, index: 2)
-            encoder.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: shadowVertexCount, instanceCount: shadowInstanceCount)
+            if editorCursorCell >= 0 {
+                drawBrushCursorRing(encoder: encoder, uniforms: uniforms)
+            }
         }
         if waterInstanceCount > 0 {
             var waterUniforms = WaterUniforms(
@@ -1391,7 +1572,17 @@ extension Renderer {
             encoder.setFragmentBytes(&waterUniforms, length: MemoryLayout<WaterUniforms>.stride, index: 1)
             encoder.setVertexBuffer(waterBuffer, offset: 0, index: 0)
             encoder.setVertexBuffer(waterInstanceBuffers[terrainBufferIndex], offset: 0, index: 2)
+            encoder.setFragmentTexture(reflectionTexture, index: 0)
             encoder.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: waterVertexCount, instanceCount: waterInstanceCount)
+        }
+        if grassInstanceCount > 0 {
+            encoder.setRenderPipelineState(grassPipeline)
+            encoder.setDepthStencilState(depthState)
+            encoder.setVertexBytes(&uniforms, length: MemoryLayout<Uniforms>.stride, index: 1)
+            encoder.setFragmentBytes(&uniforms, length: MemoryLayout<Uniforms>.stride, index: 1)
+            encoder.setVertexBuffer(grassBuffer, offset: 0, index: 0)
+            encoder.setVertexBuffer(grassInstanceBuffer, offset: 0, index: 2)
+            encoder.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: grassVertexCount, instanceCount: grassInstanceCount)
         }
         encoder.setRenderPipelineState(pipeline)
         encoder.setDepthStencilState(depthState)
@@ -1411,9 +1602,11 @@ extension Renderer {
             encoder.setVertexBuffer(shotBuffer, offset: 0, index: 0)
             encoder.drawPrimitives(type: .line, vertexStart: 0, vertexCount: shotVertexCount)
         }
-        encoder.setVertexBuffer(obstacleCubeBuffer, offset: 0, index: 0)
-        encoder.setVertexBuffer(obstacleInstanceBuffer, offset: 0, index: 2)
-        encoder.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: 36, instanceCount: obstacleCells.count)
+        if !obstacleCells.isEmpty {
+            encoder.setVertexBuffer(obstacleCubeBuffer, offset: 0, index: 0)
+            encoder.setVertexBuffer(obstacleInstanceBuffer, offset: 0, index: 2)
+            encoder.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: 36, instanceCount: obstacleCells.count)
+        }
         encoder.setRenderPipelineState(buildingPipeline)
         encoder.setDepthStencilState(depthState)
         encoder.setVertexBytes(&uniforms, length: MemoryLayout<Uniforms>.stride, index: 1)
@@ -1461,7 +1654,8 @@ extension Renderer {
                 viewProjection: uniforms.viewProjection,
                 lightDirection: uniforms.lightDirection,
                 cameraPosition: uniforms.cameraPosition,
-                parameters: SIMD4<Float>(Float(vertexCount), 0, 0, 0)
+                parameters: SIMD4<Float>(Float(vertexCount), 0, 0, 0),
+                lightViewProjection: uniforms.lightViewProjection
             )
             encoder.setVertexBytes(&unitUniforms, length: MemoryLayout<UnitUniforms>.stride, index: 1)
             encoder.setFragmentBytes(&unitUniforms, length: MemoryLayout<UnitUniforms>.stride, index: 1)
@@ -1569,7 +1763,8 @@ extension Renderer {
             offset: .zero,
             lightDirection: SIMD4<Float>(0, 1, 0, 0),
             cameraPosition: .zero,
-            lighting: .zero
+            lighting: .zero,
+            lightViewProjection: matrix_identity_float4x4
         )
         var instance = Instance(offset: .zero, tint: SIMD4<Float>(repeating: 1))
         encoder.setRenderPipelineState(pipeline)
@@ -1611,8 +1806,9 @@ extension Renderer {
               buildingIndexCounts.indices.contains(meshIndex),
               buildingMeshHeights.indices.contains(meshIndex) else { return }
         let center = Renderer.cellCenter(cell)
+        let groundY = terrainDisplayHeight(x: center.x, z: center.z)
         var instance = BuildingInstance(
-            offset: SIMD4<Float>(center.x, center.y, center.z, yaw),
+            offset: SIMD4<Float>(center.x, center.y + groundY, center.z, yaw),
             tint: tint,
             construction: SIMD4<Float>(buildingMeshHeights[meshIndex], 1, 1, 0)
         )

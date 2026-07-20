@@ -48,6 +48,8 @@ final class StartMenuView: NSView {
     var onNewGame: ((Int, AIDifficulty) -> Void)?
     var onHostGame: ((Int, AIDifficulty) -> Void)?
     var onJoinGame: ((Int, AIDifficulty) -> Void)?
+    var onHostInternetGame: ((Int, AIDifficulty) -> Void)?
+    var onJoinInternetGame: ((Int, AIDifficulty) -> Void)?
     var onOptions: (() -> Void)?
     var onQuit: (() -> Void)?
     override var isFlipped: Bool { true }
@@ -154,9 +156,16 @@ final class StartMenuView: NSView {
         let onlineStack = NSStackView()
         onlineStack.orientation = .horizontal
         onlineStack.spacing = 10
-        onlineStack.addArrangedSubview(menuButton("Ospita online", action: #selector(hostGame), width: 190))
-        onlineStack.addArrangedSubview(menuButton("Entra online", action: #selector(joinGame), width: 190))
+        onlineStack.addArrangedSubview(menuButton("Ospita LAN", action: #selector(hostGame), width: 190))
+        onlineStack.addArrangedSubview(menuButton("Entra LAN", action: #selector(joinGame), width: 190))
         stack.addArrangedSubview(onlineStack)
+
+        let internetStack = NSStackView()
+        internetStack.orientation = .horizontal
+        internetStack.spacing = 10
+        internetStack.addArrangedSubview(menuButton("Ospita Internet", action: #selector(hostInternetGame), width: 190))
+        internetStack.addArrangedSubview(menuButton("Entra Internet", action: #selector(joinInternetGame), width: 190))
+        stack.addArrangedSubview(internetStack)
 
         let secondaryStack = NSStackView()
         secondaryStack.orientation = .horizontal
@@ -292,6 +301,8 @@ final class StartMenuView: NSView {
     @objc func newGame() { onNewGame?(selectedFaction, selectedDifficulty) }
     @objc func hostGame() { onHostGame?(selectedFaction, selectedDifficulty) }
     @objc func joinGame() { onJoinGame?(selectedFaction, selectedDifficulty) }
+    @objc func hostInternetGame() { onHostInternetGame?(selectedFaction, selectedDifficulty) }
+    @objc func joinInternetGame() { onJoinInternetGame?(selectedFaction, selectedDifficulty) }
     @objc func options() { onOptions?() }
     @objc func quit() { onQuit?() }
 }
@@ -439,6 +450,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         window.center()
         window.makeKeyAndOrderFront(nil)
         NSApp.activate(ignoringOtherApps: true)
+        if CommandLine.arguments.contains("--render-smoke") {
+            startNewGame()
+            DispatchQueue.main.asyncAfter(deadline: .now() + 6) {
+                print("RENDER SMOKE OK frames=\(self.renderer?.frameIndex ?? 0)")
+                exit(0)
+            }
+        }
     }
 
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { true }
@@ -471,6 +489,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         menu.onNewGame = { [weak self] faction, difficulty in self?.startNewGame(faction: faction, difficulty: difficulty) }
         menu.onHostGame = { [weak self] faction, difficulty in self?.startHostedGame(faction: faction, difficulty: difficulty) }
         menu.onJoinGame = { [weak self] faction, difficulty in self?.joinOnlineGame(faction: faction, difficulty: difficulty) }
+        menu.onHostInternetGame = { [weak self] faction, difficulty in self?.startInternetHostedGame(faction: faction, difficulty: difficulty) }
+        menu.onJoinInternetGame = { [weak self] faction, difficulty in self?.joinInternetGame(faction: faction, difficulty: difficulty) }
         menu.onOptions = { [weak self] in self?.showOptions() }
         menu.onQuit = { NSApp.terminate(nil) }
         window.contentView = menu
@@ -497,8 +517,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         if let faction { selectedFaction = Renderer.clampedFactionChoice(faction) }
         selectedDifficulty = difficulty
         let alert = NSAlert()
-        alert.messageText = "Entra online"
-        alert.informativeText = "Inserisci IP o nome del computer che ospita la partita."
+        alert.messageText = "Entra in LAN"
+        alert.informativeText = "Inserisci IP o nome del computer che ospita la partita nella rete locale."
         let field = NSTextField(frame: NSRect(x: 0, y: 0, width: 260, height: 24))
         field.stringValue = "127.0.0.1"
         alert.accessoryView = field
@@ -510,6 +530,76 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             return
         }
         startGame(multiplayer: session, faction: selectedFaction, difficulty: selectedDifficulty)
+    }
+
+    func startInternetHostedGame(faction: Int? = nil, difficulty: AIDifficulty = .medio) {
+        if let faction { selectedFaction = Renderer.clampedFactionChoice(faction) }
+        selectedDifficulty = difficulty
+        guard let settings = internetRelaySettings(requiresRoomCode: false) else { return }
+        guard let session = MultiplayerSession.relayHost(
+                server: settings.server,
+                port: settings.port,
+                roomCode: settings.roomCode
+              ) else {
+            showNetworkError("Server relay, porta o codice stanza non validi.")
+            return
+        }
+        startGame(multiplayer: session, faction: selectedFaction, difficulty: selectedDifficulty)
+    }
+
+    func joinInternetGame(faction: Int? = nil, difficulty: AIDifficulty = .medio) {
+        if let faction { selectedFaction = Renderer.clampedFactionChoice(faction) }
+        selectedDifficulty = difficulty
+        guard let settings = internetRelaySettings(requiresRoomCode: true) else { return }
+        guard let session = MultiplayerSession.relayClient(
+                server: settings.server,
+                port: settings.port,
+                roomCode: settings.roomCode
+              ) else {
+            showNetworkError("Server relay, porta o codice stanza non validi.")
+            return
+        }
+        startGame(multiplayer: session, faction: selectedFaction, difficulty: selectedDifficulty)
+    }
+
+    func internetRelaySettings(requiresRoomCode: Bool) -> (server: String, port: UInt16, roomCode: String)? {
+        let defaults = UserDefaults.standard
+        let alert = NSAlert()
+        alert.messageText = requiresRoomCode ? "Entra via Internet" : "Ospita via Internet"
+        alert.informativeText = requiresRoomCode
+            ? "Inserisci il relay pubblico e il codice comunicato dall'host."
+            : "Il relay genererà un codice stanza se lasci il campo codice vuoto."
+
+        let serverField = NSTextField(string: defaults.string(forKey: "relayServer") ?? "127.0.0.1")
+        let portField = NSTextField(string: defaults.string(forKey: "relayPort") ?? String(RelayProtocol.defaultPort))
+        let roomField = NSTextField(string: requiresRoomCode ? (defaults.string(forKey: "relayRoom") ?? "") : "")
+        serverField.placeholderString = "relay.example.com"
+        roomField.placeholderString = requiresRoomCode ? "CODICE STANZA" : "automatico"
+        for field in [serverField, portField, roomField] {
+            field.widthAnchor.constraint(equalToConstant: 280).isActive = true
+        }
+
+        let form = NSStackView(views: [
+            NSTextField(labelWithString: "Server relay"), serverField,
+            NSTextField(labelWithString: "Porta UDP"), portField,
+            NSTextField(labelWithString: "Codice stanza"), roomField
+        ])
+        form.orientation = .vertical
+        form.spacing = 5
+        alert.accessoryView = form
+        alert.addButton(withTitle: requiresRoomCode ? "Entra" : "Ospita")
+        alert.addButton(withTitle: "Annulla")
+        guard alert.runModal() == .alertFirstButtonReturn else { return nil }
+
+        let server = serverField.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
+        let roomCode = RelayProtocol.normalizedRoomCode(roomField.stringValue)
+        guard !server.isEmpty, let port = UInt16(portField.stringValue), port > 0,
+              (!requiresRoomCode || RelayProtocol.isValidRoomCode(roomCode)),
+              (roomCode.isEmpty || RelayProtocol.isValidRoomCode(roomCode)) else { return nil }
+        defaults.set(server, forKey: "relayServer")
+        defaults.set(String(port), forKey: "relayPort")
+        if !roomCode.isEmpty { defaults.set(roomCode, forKey: "relayRoom") }
+        return (server, port, roomCode)
     }
 
     func showNetworkError(_ text: String) {
@@ -570,6 +660,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         view.colorPixelFormat = .bgra8Unorm
         view.depthStencilPixelFormat = .depth32Float
         view.depthStencilStorageMode = device.supportsFamily(.apple7) ? .memoryless : .private
+        view.sampleCount = device.supportsTextureSampleCount(4) ? 4 : 1
         view.preferredFramesPerSecond = 60
         return view
     }
@@ -598,6 +689,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         minimap?.isHidden = false
         addMinimap(minimap!, to: view)
         renderer.minimap = minimap
+        view.needsLayout = true
+        view.layoutSubtreeIfNeeded()
     }
 
     func addFullOverlay(_ overlay: NSView, to view: NSView) {
@@ -607,29 +700,19 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     func addResourceBar(_ overlay: NSView, to view: NSView) {
-        overlay.translatesAutoresizingMaskIntoConstraints = false
         view.addSubview(overlay)
-        let width = overlay.widthAnchor.constraint(equalToConstant: 860)
-        width.priority = .defaultHigh
-        NSLayoutConstraint.activate([overlay.leadingAnchor.constraint(equalTo: view.leadingAnchor, constant: 14), overlay.topAnchor.constraint(equalTo: view.topAnchor, constant: 14), overlay.heightAnchor.constraint(equalToConstant: 54), width, overlay.trailingAnchor.constraint(lessThanOrEqualTo: view.trailingAnchor, constant: -212)])
     }
 
     func addFPSGraph(_ overlay: NSView, to view: NSView) {
-        overlay.translatesAutoresizingMaskIntoConstraints = false
         view.addSubview(overlay)
-        NSLayoutConstraint.activate([overlay.leadingAnchor.constraint(equalTo: view.leadingAnchor, constant: 12), overlay.topAnchor.constraint(equalTo: resourceBar!.bottomAnchor, constant: 10), overlay.widthAnchor.constraint(equalToConstant: 420), overlay.heightAnchor.constraint(equalToConstant: 360)])
     }
 
     func addUnitSummary(_ overlay: NSView, to view: NSView) {
-        overlay.translatesAutoresizingMaskIntoConstraints = false
         view.addSubview(overlay)
-        NSLayoutConstraint.activate([overlay.leadingAnchor.constraint(equalTo: view.leadingAnchor, constant: 14), overlay.trailingAnchor.constraint(equalTo: view.trailingAnchor, constant: -14), overlay.bottomAnchor.constraint(equalTo: view.bottomAnchor, constant: -14), overlay.heightAnchor.constraint(equalToConstant: 220)])
     }
 
     func addMinimap(_ overlay: NSView, to view: NSView) {
-        overlay.translatesAutoresizingMaskIntoConstraints = false
         view.addSubview(overlay)
-        NSLayoutConstraint.activate([overlay.trailingAnchor.constraint(equalTo: view.trailingAnchor, constant: -14), overlay.topAnchor.constraint(equalTo: view.topAnchor, constant: 14), overlay.widthAnchor.constraint(equalToConstant: 184), overlay.heightAnchor.constraint(equalToConstant: 184)])
     }
 
     func showMatchSummary(_ summary: MatchSummary) {
@@ -797,6 +880,7 @@ func makeStressRenderer() -> Renderer {
     let view = GameView(frame: NSRect(x: 0, y: 0, width: 900, height: 900), device: device)
     view.colorPixelFormat = .bgra8Unorm
     view.depthStencilPixelFormat = .depth32Float
+    view.sampleCount = device.supportsTextureSampleCount(4) ? 4 : 1
     let renderer = Renderer(view: view)
     renderer.enemyAIEnabled = false
     return renderer

@@ -117,7 +117,7 @@ extension Renderer {
             }) else { return false }
         }
         var position = Renderer.cellCenter(center)
-        position.y = style == Renderer.resourceFishShoal ? 0 : terrainTileHeight(center)
+        position.y = 0
         resourceNodes.append(ResourceNode(
             position: position,
             amount: Renderer.resourceAmount,

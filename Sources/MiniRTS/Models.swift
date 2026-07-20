@@ -14,13 +14,9 @@ struct Vertex {
         self.normal = SIMD4<Float>(normal.x, normal.y, normal.z, lit ? 1 : 0)
     }
 }
-struct TexturedVertex {
+struct TerrainVertex {
     var position: SIMD4<Float>
-    var uv: SIMD4<Float>
-    init(_ x: Float, _ y: Float, _ z: Float, _ u: Float, _ v: Float) {
-        self.position = SIMD4<Float>(x, y, z, 1)
-        self.uv = SIMD4<Float>(u, v, 0, 0)
-    }
+    var normal: SIMD4<Float>
 }
 struct BuildingVertex: Hashable {
     var position: SIMD4<Float>
@@ -63,12 +59,14 @@ struct Uniforms {
     var lightDirection: SIMD4<Float>
     var cameraPosition: SIMD4<Float>
     var lighting: SIMD4<Float>
+    var lightViewProjection: simd_float4x4
 }
-struct TexturedUniforms {
+struct TerrainUniforms {
     var viewProjection: simd_float4x4
-    var offset: SIMD4<Float>
-    var atlasRect: SIMD4<Float>
-    var tint: SIMD4<Float>
+    var lightViewProjection: simd_float4x4
+    var lightDirection: SIMD4<Float>
+    var cameraPosition: SIMD4<Float>
+    var parameters: SIMD4<Float>
 }
 struct WaterUniforms {
     var viewProjection: simd_float4x4
@@ -81,14 +79,15 @@ struct UnitUniforms {
     var lightDirection: SIMD4<Float>
     var cameraPosition: SIMD4<Float>
     var parameters: SIMD4<Float>
-}
-struct TexturedInstance {
-    var offset: SIMD4<Float>
-    var atlasRect: SIMD4<Float>
+    var lightViewProjection: simd_float4x4
 }
 struct Instance {
     var offset: SIMD4<Float>
     var tint: SIMD4<Float>
+}
+struct GrassInstance {
+    var offsetAndRotation: SIMD4<Float>
+    var scaleAndColor: SIMD4<Float>
 }
 typealias Unit = GameUnit
 typealias Building = GameBuilding

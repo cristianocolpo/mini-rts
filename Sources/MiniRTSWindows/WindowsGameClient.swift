@@ -760,7 +760,7 @@ final class WindowsGameClient {
     var hudStatusText: String {
         if matchEndReason != nil { return "Partita conclusa" }
         let faction = GameRules.factionProfiles[options.factionChoice].name
-        if case .join = options.mode { return "\(faction) · Client multipiattaforma" }
+        if options.mode.isClient { return "\(faction) · Client multipiattaforma" }
         return "\(faction) · IA \(options.difficulty.label)"
     }
 
@@ -1053,8 +1053,7 @@ final class WindowsGameClient {
     }
 
     var interpolatesRemoteSnapshots: Bool {
-        if case .join = options.mode { return true }
-        return false
+        options.mode.isClient
     }
 
     func refreshTitleIfNeeded() {
@@ -1088,6 +1087,12 @@ final class WindowsGameClient {
         case let .join(host):
             let status = session?.statusText ?? "client non disponibile"
             return "\(host):\(options.port) · \(status)"
+        case let .relayHost(server, _):
+            let status = session?.statusText ?? "relay non disponibile"
+            return "Relay \(server):\(options.port) · \(status)"
+        case let .relayJoin(server, roomCode):
+            let status = session?.statusText ?? "relay non disponibile"
+            return "Relay \(server):\(options.port) · stanza \(roomCode) · \(status)"
         }
     }
 

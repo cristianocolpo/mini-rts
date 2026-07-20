@@ -43,7 +43,11 @@ final class Renderer: NSObject, MTKViewDelegate {
     static let unitGridCellSpan = 8
     static let unitGridSize = (gridSize + unitGridCellSpan - 1) / unitGridCellSpan
     static let unitGridBucketCount = unitGridSize * unitGridSize
-    static let terrainStep: Float = 0.28
+    static let terrainHeightScale: Float = 0.42
+    static let terrainVertexGridSize = gridSize + 1
+    static let terrainVertexCount = terrainVertexGridSize * terrainVertexGridSize
+    static let shadowMapSize = 2048
+    static let reflectionSize = 512
     static let terrainMinHeight = -1
     static let terrainMaxHeight = 5
     static let mountainBlockHeight = 1
@@ -315,12 +319,18 @@ final class Renderer: NSObject, MTKViewDelegate {
     let flowCommandQueue: MTLCommandQueue?
     let inFlightSemaphore = DispatchSemaphore(value: Renderer.inFlightBuffers)
     let pipeline: MTLRenderPipelineState
-    let texturedPipeline: MTLRenderPipelineState
+    let terrainPipeline: MTLRenderPipelineState
+    let terrainReflectPipeline: MTLRenderPipelineState
+    let skyPipeline: MTLRenderPipelineState
+    let grassPipeline: MTLRenderPipelineState
     let buildingPipeline: MTLRenderPipelineState
     let buildingPreviewPipeline: MTLRenderPipelineState
     let unitPipeline: MTLRenderPipelineState
     let waterPipeline: MTLRenderPipelineState
-    let shadowPipeline: MTLRenderPipelineState
+    let terrainShadowPipeline: MTLRenderPipelineState
+    let buildingShadowPipeline: MTLRenderPipelineState
+    let unitShadowPipeline: MTLRenderPipelineState
+    let basicShadowPipeline: MTLRenderPipelineState
     let fogPipeline: MTLRenderPipelineState
     let minimapPipeline: MTLRenderPipelineState
     let fogComputePipeline: MTLComputePipelineState
@@ -328,14 +338,15 @@ final class Renderer: NSObject, MTKViewDelegate {
     let flowComputePipeline: MTLComputePipelineState
     let guiPipeline: MTLRenderPipelineState
     let depthState: MTLDepthStencilState
-    let shadowDepthState: MTLDepthStencilState
     let fogDepthState: MTLDepthStencilState
     let planeBuffer: MTLBuffer
-    let terrainTileBuffer: MTLBuffer
-    let terrainTileIndexBuffer: MTLBuffer
-    let terrainTileIndexCount: Int
-    let terrainTileInstanceBuffers: [MTLBuffer]
-    let terrainAtlasTexture: MTLTexture
+    let terrainVertexBuffers: [MTLBuffer]
+    let terrainIndexBuffer: MTLBuffer
+    let terrainIndexCount: Int
+    let terrainMaterialBuffers: [MTLBuffer]
+    let terrainLayerTexture: MTLTexture
+    let shadowMapTexture: MTLTexture
+    let reflectionTexture: MTLTexture
     let buildingMaterialTexture: MTLTexture
     let buildingNormalTexture: MTLTexture
     let buildingORMTexture: MTLTexture
@@ -347,8 +358,6 @@ final class Renderer: NSObject, MTKViewDelegate {
     let gridVertexCount: Int
     let waterBuffer: MTLBuffer
     let waterVertexCount: Int
-    let shadowBuffer: MTLBuffer
-    let shadowVertexCount: Int
     let mapObstacleBuffer: MTLBuffer
     let mapObstacleVertexCount: Int
     let fogTextures: [MTLTexture]
@@ -374,13 +383,17 @@ final class Renderer: NSObject, MTKViewDelegate {
     let buildingInstanceBuffers: [[MTLBuffer]]
     let resourceInstanceBuffers: [[MTLBuffer]]
     let waterInstanceBuffers: [MTLBuffer]
-    let shadowInstanceBuffers: [MTLBuffer]
     let mapObstacleInstanceBuffers: [MTLBuffer]
     let unitInstanceBuffers: [[MTLBuffer]]
     let healthBarBuffers: [MTLBuffer]
     let carryIndicatorBuffers: [MTLBuffer]
     let guiVertexBuffer: MTLBuffer
     let guiInstanceBuffers: [MTLBuffer]
+    let skyDomeBuffer: MTLBuffer
+    let skyDomeVertexCount: Int
+    let grassBuffer: MTLBuffer
+    let grassVertexCount: Int
+    let grassInstanceBuffer: MTLBuffer
     let obstacleCells: [Int]
     var buildingCells: [Int]
     var resourceCells: [Int]
@@ -392,12 +405,11 @@ final class Renderer: NSObject, MTKViewDelegate {
     var shotVertexCount = 0
     var shotVertices: [Vertex] = []
     var renderBufferIndex = 0
-    var terrainTileInstanceCount = 0
     var buildingInstanceCounts = Array(repeating: 0, count: Renderer.buildingMeshCount)
     var resourceInstanceCounts = Array(repeating: 0, count: Renderer.resourceStyleCount)
     var waterInstanceCount = 0
-    var shadowInstanceCount = 0
     var mapObstacleInstanceCount = 0
+    var grassInstanceCount = 0
     var healthBarVertexCount = 0
     var carryIndicatorVertexCount = 0
     var guiInstanceCount = 0
@@ -417,13 +429,17 @@ final class Renderer: NSObject, MTKViewDelegate {
     var terrainHeights: [Int]
     var terrainWater: [Bool]
     var terrainObstacles: [Int]
+    var terrainVertexHeights: [Float]
+    var terrainMaterialCodes = Array(repeating: UInt8(0), count: Renderer.cellCount)
+    var terrainVertices = Array(
+        repeating: TerrainVertex(position: SIMD4<Float>(0, 0, 0, 1), normal: SIMD4<Float>(0, 1, 0, 0)),
+        count: Renderer.terrainVertexCount
+    )
     var waterInstances: [Instance] = []
-    var shadowInstances: [Instance] = []
     var mapObstacleInstances: [Instance] = []
     var buildingInstancesByMesh = Array(repeating: [BuildingInstance](), count: Renderer.buildingMeshCount)
     var resourceInstancesByStyle = Array(repeating: [Instance](), count: Renderer.resourceStyleCount)
     var terrainVisualMaterials = Array(repeating: -1, count: Renderer.cellCount)
-    var terrainTileInstances: [TexturedInstance] = []
     var minimapTerrainCells = Array(repeating: UInt32(0), count: Renderer.cellCount)
     var minimapMarkers: [MinimapMarker] = []
     var minimapMarkerCount = 0
@@ -490,6 +506,7 @@ final class Renderer: NSObject, MTKViewDelegate {
     var frameIndex = 0
     var renderTime: Float = 0
     var mapEditorEnabled = false
+    var editorCursorCell = -1
     var mapBrush = Renderer.mapBrushWater
     var mapBrushRadius = 2
     var cameraCenter = SIMD3<Float>(0, 0, 0)
@@ -539,7 +556,9 @@ final class Renderer: NSObject, MTKViewDelegate {
         let shaderURL = GameAssets.bundle.url(forResource: "Shaders", withExtension: "metal")!
         let shaderSource = try! String(contentsOf: shaderURL)
         let library = try! device.makeLibrary(source: shaderSource, options: nil)
+        let sampleCount = view.sampleCount
         let pipelineDescriptor = MTLRenderPipelineDescriptor()
+        pipelineDescriptor.rasterSampleCount = sampleCount
         pipelineDescriptor.vertexFunction = library.makeFunction(name: "vertex_main")
         pipelineDescriptor.fragmentFunction = library.makeFunction(name: "fragment_main")
         pipelineDescriptor.colorAttachments[0].pixelFormat = view.colorPixelFormat
@@ -552,19 +571,53 @@ final class Renderer: NSObject, MTKViewDelegate {
         pipelineDescriptor.colorAttachments[0].destinationAlphaBlendFactor = .oneMinusSourceAlpha
         pipelineDescriptor.depthAttachmentPixelFormat = view.depthStencilPixelFormat
         self.pipeline = try! device.makeRenderPipelineState(descriptor: pipelineDescriptor)
-        let texturedPipelineDescriptor = MTLRenderPipelineDescriptor()
-        texturedPipelineDescriptor.vertexFunction = library.makeFunction(name: "textured_vertex")
-        texturedPipelineDescriptor.fragmentFunction = library.makeFunction(name: "textured_fragment")
-        texturedPipelineDescriptor.colorAttachments[0].pixelFormat = view.colorPixelFormat
-        texturedPipelineDescriptor.depthAttachmentPixelFormat = view.depthStencilPixelFormat
-        self.texturedPipeline = try! device.makeRenderPipelineState(descriptor: texturedPipelineDescriptor)
+        let terrainPipelineDescriptor = MTLRenderPipelineDescriptor()
+        terrainPipelineDescriptor.rasterSampleCount = sampleCount
+        terrainPipelineDescriptor.vertexFunction = library.makeFunction(name: "terrain_vertex")
+        terrainPipelineDescriptor.fragmentFunction = library.makeFunction(name: "terrain_fragment")
+        terrainPipelineDescriptor.colorAttachments[0].pixelFormat = view.colorPixelFormat
+        terrainPipelineDescriptor.depthAttachmentPixelFormat = view.depthStencilPixelFormat
+        self.terrainPipeline = try! device.makeRenderPipelineState(descriptor: terrainPipelineDescriptor)
+        let terrainReflectDescriptor = MTLRenderPipelineDescriptor()
+        terrainReflectDescriptor.vertexFunction = library.makeFunction(name: "terrain_vertex")
+        terrainReflectDescriptor.fragmentFunction = library.makeFunction(name: "terrain_fragment")
+        terrainReflectDescriptor.colorAttachments[0].pixelFormat = .rgba8Unorm
+        self.terrainReflectPipeline = try! device.makeRenderPipelineState(descriptor: terrainReflectDescriptor)
+        let skyPipelineDescriptor = MTLRenderPipelineDescriptor()
+        skyPipelineDescriptor.rasterSampleCount = sampleCount
+        skyPipelineDescriptor.vertexFunction = library.makeFunction(name: "sky_vertex")
+        skyPipelineDescriptor.fragmentFunction = library.makeFunction(name: "sky_fragment")
+        skyPipelineDescriptor.colorAttachments[0].pixelFormat = view.colorPixelFormat
+        skyPipelineDescriptor.depthAttachmentPixelFormat = view.depthStencilPixelFormat
+        let skyVertexDescriptor = MTLVertexDescriptor()
+        skyVertexDescriptor.attributes[0].format = .float4
+        skyVertexDescriptor.attributes[0].offset = 0
+        skyVertexDescriptor.attributes[0].bufferIndex = 0
+        skyVertexDescriptor.layouts[0].stride = MemoryLayout<Vertex>.stride
+        skyVertexDescriptor.layouts[0].stepFunction = .perVertex
+        skyPipelineDescriptor.vertexDescriptor = skyVertexDescriptor
+        self.skyPipeline = try! device.makeRenderPipelineState(descriptor: skyPipelineDescriptor)
+        let grassPipelineDescriptor = MTLRenderPipelineDescriptor()
+        grassPipelineDescriptor.rasterSampleCount = sampleCount
+        grassPipelineDescriptor.vertexFunction = library.makeFunction(name: "grass_vertex")
+        grassPipelineDescriptor.fragmentFunction = library.makeFunction(name: "grass_fragment")
+        grassPipelineDescriptor.colorAttachments[0].pixelFormat = view.colorPixelFormat
+        grassPipelineDescriptor.colorAttachments[0].isBlendingEnabled = true
+        grassPipelineDescriptor.colorAttachments[0].sourceAlphaBlendFactor = .sourceAlpha
+        grassPipelineDescriptor.colorAttachments[0].sourceRGBBlendFactor = .sourceAlpha
+        grassPipelineDescriptor.colorAttachments[0].destinationRGBBlendFactor = .oneMinusSourceAlpha
+        grassPipelineDescriptor.colorAttachments[0].destinationAlphaBlendFactor = .oneMinusSourceAlpha
+        grassPipelineDescriptor.depthAttachmentPixelFormat = view.depthStencilPixelFormat
+        self.grassPipeline = try! device.makeRenderPipelineState(descriptor: grassPipelineDescriptor)
         let buildingPipelineDescriptor = MTLRenderPipelineDescriptor()
+        buildingPipelineDescriptor.rasterSampleCount = sampleCount
         buildingPipelineDescriptor.vertexFunction = library.makeFunction(name: "building_vertex")
         buildingPipelineDescriptor.fragmentFunction = library.makeFunction(name: "building_fragment")
         buildingPipelineDescriptor.colorAttachments[0].pixelFormat = view.colorPixelFormat
         buildingPipelineDescriptor.depthAttachmentPixelFormat = view.depthStencilPixelFormat
         self.buildingPipeline = try! device.makeRenderPipelineState(descriptor: buildingPipelineDescriptor)
         let buildingPreviewPipelineDescriptor = MTLRenderPipelineDescriptor()
+        buildingPreviewPipelineDescriptor.rasterSampleCount = sampleCount
         buildingPreviewPipelineDescriptor.vertexFunction = library.makeFunction(name: "building_vertex")
         buildingPreviewPipelineDescriptor.fragmentFunction = library.makeFunction(name: "building_fragment")
         buildingPreviewPipelineDescriptor.colorAttachments[0].pixelFormat = view.colorPixelFormat
@@ -576,12 +629,14 @@ final class Renderer: NSObject, MTKViewDelegate {
         buildingPreviewPipelineDescriptor.depthAttachmentPixelFormat = view.depthStencilPixelFormat
         self.buildingPreviewPipeline = try! device.makeRenderPipelineState(descriptor: buildingPreviewPipelineDescriptor)
         let unitPipelineDescriptor = MTLRenderPipelineDescriptor()
+        unitPipelineDescriptor.rasterSampleCount = sampleCount
         unitPipelineDescriptor.vertexFunction = library.makeFunction(name: "unit_vertex")
         unitPipelineDescriptor.fragmentFunction = library.makeFunction(name: "unit_fragment")
         unitPipelineDescriptor.colorAttachments[0].pixelFormat = view.colorPixelFormat
         unitPipelineDescriptor.depthAttachmentPixelFormat = view.depthStencilPixelFormat
         self.unitPipeline = try! device.makeRenderPipelineState(descriptor: unitPipelineDescriptor)
         let waterPipelineDescriptor = MTLRenderPipelineDescriptor()
+        waterPipelineDescriptor.rasterSampleCount = sampleCount
         waterPipelineDescriptor.vertexFunction = library.makeFunction(name: "water_vertex")
         waterPipelineDescriptor.fragmentFunction = library.makeFunction(name: "water_fragment")
         waterPipelineDescriptor.colorAttachments[0].pixelFormat = view.colorPixelFormat
@@ -592,18 +647,19 @@ final class Renderer: NSObject, MTKViewDelegate {
         waterPipelineDescriptor.colorAttachments[0].destinationAlphaBlendFactor = .oneMinusSourceAlpha
         waterPipelineDescriptor.depthAttachmentPixelFormat = view.depthStencilPixelFormat
         self.waterPipeline = try! device.makeRenderPipelineState(descriptor: waterPipelineDescriptor)
-        let shadowPipelineDescriptor = MTLRenderPipelineDescriptor()
-        shadowPipelineDescriptor.vertexFunction = library.makeFunction(name: "shadow_vertex")
-        shadowPipelineDescriptor.fragmentFunction = library.makeFunction(name: "shadow_fragment")
-        shadowPipelineDescriptor.colorAttachments[0].pixelFormat = view.colorPixelFormat
-        shadowPipelineDescriptor.colorAttachments[0].isBlendingEnabled = true
-        shadowPipelineDescriptor.colorAttachments[0].sourceRGBBlendFactor = .sourceAlpha
-        shadowPipelineDescriptor.colorAttachments[0].destinationRGBBlendFactor = .oneMinusSourceAlpha
-        shadowPipelineDescriptor.colorAttachments[0].sourceAlphaBlendFactor = .one
-        shadowPipelineDescriptor.colorAttachments[0].destinationAlphaBlendFactor = .oneMinusSourceAlpha
-        shadowPipelineDescriptor.depthAttachmentPixelFormat = view.depthStencilPixelFormat
-        self.shadowPipeline = try! device.makeRenderPipelineState(descriptor: shadowPipelineDescriptor)
+        func makeShadowCasterPipeline(vertexFunction: String) -> MTLRenderPipelineState {
+            let descriptor = MTLRenderPipelineDescriptor()
+            descriptor.vertexFunction = library.makeFunction(name: vertexFunction)
+            descriptor.fragmentFunction = nil
+            descriptor.depthAttachmentPixelFormat = .depth32Float
+            return try! device.makeRenderPipelineState(descriptor: descriptor)
+        }
+        self.terrainShadowPipeline = makeShadowCasterPipeline(vertexFunction: "terrain_vertex")
+        self.buildingShadowPipeline = makeShadowCasterPipeline(vertexFunction: "building_vertex")
+        self.unitShadowPipeline = makeShadowCasterPipeline(vertexFunction: "unit_vertex")
+        self.basicShadowPipeline = makeShadowCasterPipeline(vertexFunction: "vertex_main")
         let fogPipelineDescriptor = MTLRenderPipelineDescriptor()
+        fogPipelineDescriptor.rasterSampleCount = sampleCount
         fogPipelineDescriptor.vertexFunction = library.makeFunction(name: "fog_vertex")
         fogPipelineDescriptor.fragmentFunction = library.makeFunction(name: "fog_fragment")
         fogPipelineDescriptor.colorAttachments[0].pixelFormat = view.colorPixelFormat
@@ -617,6 +673,7 @@ final class Renderer: NSObject, MTKViewDelegate {
         fogPipelineDescriptor.depthAttachmentPixelFormat = view.depthStencilPixelFormat
         self.fogPipeline = try! device.makeRenderPipelineState(descriptor: fogPipelineDescriptor)
         let minimapPipelineDescriptor = MTLRenderPipelineDescriptor()
+        minimapPipelineDescriptor.rasterSampleCount = sampleCount
         minimapPipelineDescriptor.vertexFunction = library.makeFunction(name: "minimap_vertex")
         minimapPipelineDescriptor.fragmentFunction = library.makeFunction(name: "minimap_fragment")
         minimapPipelineDescriptor.colorAttachments[0].pixelFormat = view.colorPixelFormat
@@ -633,6 +690,7 @@ final class Renderer: NSObject, MTKViewDelegate {
         self.minimapComputePipeline = try! device.makeComputePipelineState(function: library.makeFunction(name: "minimap_compose")!)
         self.flowComputePipeline = try! device.makeComputePipelineState(function: library.makeFunction(name: "flow_field_build")!)
         let guiPipelineDescriptor = MTLRenderPipelineDescriptor()
+        guiPipelineDescriptor.rasterSampleCount = sampleCount
         guiPipelineDescriptor.vertexFunction = library.makeFunction(name: "gui_vertex")
         guiPipelineDescriptor.fragmentFunction = library.makeFunction(name: "gui_fragment")
         guiPipelineDescriptor.colorAttachments[0].pixelFormat = view.colorPixelFormat
@@ -643,26 +701,23 @@ final class Renderer: NSObject, MTKViewDelegate {
         guiPipelineDescriptor.colorAttachments[0].destinationRGBBlendFactor = .oneMinusSourceAlpha
         guiPipelineDescriptor.colorAttachments[0].sourceAlphaBlendFactor = .one
         guiPipelineDescriptor.colorAttachments[0].destinationAlphaBlendFactor = .oneMinusSourceAlpha
+        guiPipelineDescriptor.depthAttachmentPixelFormat = view.depthStencilPixelFormat
         self.guiPipeline = try! device.makeRenderPipelineState(descriptor: guiPipelineDescriptor)
         let depthDescriptor = MTLDepthStencilDescriptor()
         depthDescriptor.depthCompareFunction = .lessEqual
         depthDescriptor.isDepthWriteEnabled = true
         self.depthState = device.makeDepthStencilState(descriptor: depthDescriptor)!
-        let shadowDepthDescriptor = MTLDepthStencilDescriptor()
-        shadowDepthDescriptor.depthCompareFunction = .lessEqual
-        shadowDepthDescriptor.isDepthWriteEnabled = false
-        self.shadowDepthState = device.makeDepthStencilState(descriptor: shadowDepthDescriptor)!
         let fogDepthDescriptor = MTLDepthStencilDescriptor()
         fogDepthDescriptor.depthCompareFunction = .always
         fogDepthDescriptor.isDepthWriteEnabled = false
         self.fogDepthState = device.makeDepthStencilState(descriptor: fogDepthDescriptor)!
         let plane = Renderer.makePlane()
-        let terrainTileMesh = Renderer.makeTerrainTileMesh()
-        let terrainTileIndices: [UInt16] = [0, 1, 2, 1, 3, 2]
+        let terrainIndices = Renderer.makeTerrainIndices()
         let grid = Renderer.makeGrid()
         let waterMesh = Renderer.makeWaterMesh()
-        let shadowMesh = Renderer.makeShadowMesh()
         let mapObstacleMesh = Renderer.makeMapObstacleMesh()
+        let skyDomeVertices = Renderer.makeSkyDome()
+        let grassVertices = Renderer.makeGrassMesh()
         let unitMeshAssetsByLOD = (0..<Renderer.unitLODCount).map { Renderer.loadUnitMeshAssets(lod: $0) }
         for lod in 1..<Renderer.unitLODCount {
             for kind in 0..<Renderer.unitTypeCount {
@@ -702,10 +757,12 @@ final class Renderer: NSObject, MTKViewDelegate {
         }
         let blockedCells = world.blockedCells
         let units = world.units
+        let vertexHeights = Renderer.makeTerrainVertexHeights(heights: terrain.heights, water: terrain.water)
         let zeroOffset = [Instance(offset: SIMD4<Float>(0, 0, 0, 0), tint: SIMD4<Float>(1, 1, 1, 1))]
         let obstacleOffsets = obstacles.isEmpty ? zeroOffset : obstacles.map { cell -> Instance in
             let center = Renderer.cellCenter(cell)
-            return Instance(offset: SIMD4<Float>(center.x, center.y, center.z, 0), tint: SIMD4<Float>(1, 1, 1, 1))
+            let y = Renderer.sampleVertexHeights(vertexHeights, x: center.x, z: center.z)
+            return Instance(offset: SIMD4<Float>(center.x, y, center.z, 0), tint: SIMD4<Float>(1, 1, 1, 1))
         }
         let guiQuad = Renderer.makeGUIQuad()
         guard let staticUploadCommandBuffer = queue.makeCommandBuffer(),
@@ -740,15 +797,12 @@ final class Renderer: NSObject, MTKViewDelegate {
         precondition(MemoryLayout<PackedUnitVertex>.stride == 36, "Packed unit vertex layout changed")
         precondition(MemoryLayout<PackedBuildingVertex>.stride == 32, "Packed building vertex layout changed")
         self.planeBuffer = makePrivateStaticBuffer(plane, label: "Plane vertices")
-        self.terrainTileBuffer = makePrivateStaticBuffer(terrainTileMesh, label: "Terrain tile vertices")
-        self.terrainTileIndexBuffer = makePrivateStaticBuffer(terrainTileIndices, label: "Terrain tile indices")
-        self.terrainTileIndexCount = terrainTileIndices.count
+        self.terrainIndexBuffer = makePrivateStaticBuffer(terrainIndices, label: "Terrain indices")
+        self.terrainIndexCount = terrainIndices.count
         self.gridVertexCount = grid.count
         self.gridBuffer = makePrivateStaticBuffer(grid, label: "Grid vertices")
         self.waterBuffer = makePrivateStaticBuffer(waterMesh, label: "Water vertices")
         self.waterVertexCount = waterMesh.count
-        self.shadowBuffer = makePrivateStaticBuffer(shadowMesh, label: "Shadow vertices")
-        self.shadowVertexCount = shadowMesh.count
         self.mapObstacleBuffer = makePrivateStaticBuffer(mapObstacleMesh, label: "Map obstacle vertices")
         self.mapObstacleVertexCount = mapObstacleMesh.count
         self.unitBuffers = unitMeshAssetsByLOD.enumerated().map { lod, assets in
@@ -782,25 +836,47 @@ final class Renderer: NSObject, MTKViewDelegate {
         self.zeroInstanceBuffer = makePrivateStaticBuffer(zeroOffset, label: "Zero instance")
         self.obstacleInstanceBuffer = makePrivateStaticBuffer(obstacleOffsets, label: "Obstacle instances")
         self.guiVertexBuffer = makePrivateStaticBuffer(guiQuad, label: "GUI vertices")
+        self.skyDomeVertexCount = skyDomeVertices.count
+        self.skyDomeBuffer = makePrivateStaticBuffer(skyDomeVertices, label: "Skydome vertices")
+        self.grassVertexCount = grassVertices.count
+        self.grassBuffer = makePrivateStaticBuffer(grassVertices, label: "Grass vertices")
         staticUploadEncoder.endEncoding()
         let retainedStagingBuffers = staticStagingBuffers
         staticUploadCommandBuffer.addCompletedHandler { _ in
             _ = retainedStagingBuffers
         }
         staticUploadCommandBuffer.commit()
-        self.terrainTileInstanceBuffers = (0..<Renderer.inFlightBuffers).map { _ in
-            device.makeBuffer(length: MemoryLayout<TexturedInstance>.stride * Renderer.cellCount)!
+        self.terrainVertexBuffers = (0..<Renderer.inFlightBuffers).map { _ in
+            device.makeBuffer(length: MemoryLayout<TerrainVertex>.stride * Renderer.terrainVertexCount)!
         }
+        self.terrainMaterialBuffers = (0..<Renderer.inFlightBuffers).map { _ in
+            device.makeBuffer(length: MemoryLayout<UInt8>.stride * Renderer.cellCount)!
+        }
+        let shadowMapDescriptor = MTLTextureDescriptor.texture2DDescriptor(
+            pixelFormat: .depth32Float,
+            width: Renderer.shadowMapSize,
+            height: Renderer.shadowMapSize,
+            mipmapped: false
+        )
+        shadowMapDescriptor.usage = [.renderTarget, .shaderRead]
+        shadowMapDescriptor.storageMode = .private
+        self.shadowMapTexture = device.makeTexture(descriptor: shadowMapDescriptor)!
+        self.shadowMapTexture.label = "Shadow map"
+        let reflectDesc = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: .rgba8Unorm, width: Renderer.reflectionSize, height: Renderer.reflectionSize, mipmapped: false)
+        reflectDesc.usage = [.renderTarget, .shaderRead]
+        reflectDesc.storageMode = .private
+        self.reflectionTexture = device.makeTexture(descriptor: reflectDesc)!
+        self.reflectionTexture.label = "Reflection"
         let textureLoader = MTKTextureLoader(device: device)
         guard let terrainAtlasURL = Renderer.assetURL(name: "diadochi-terrain-atlas", extension: "png", subdirectory: "Assets/Generated/Textures") else {
             fatalError("Missing terrain texture asset")
         }
-        self.terrainAtlasTexture = try! textureLoader.newTexture(URL: terrainAtlasURL, options: [
-            .SRGB: false,
-            .generateMipmaps: true,
+        let terrainAtlasTexture = try! textureLoader.newTexture(URL: terrainAtlasURL, options: [
+            .SRGB: true,
             .textureStorageMode: MTLStorageMode.private.rawValue,
             .textureUsage: MTLTextureUsage.shaderRead.rawValue
         ])
+        self.terrainLayerTexture = Renderer.makeTerrainLayerTexture(device: device, queue: queue, atlas: terrainAtlasTexture)
         guard let buildingMaterialsURL = Renderer.assetURL(name: "diadochi-building-material-atlas-v2", extension: "png", subdirectory: "Assets/Generated/Textures") else {
             fatalError("Missing building material atlas")
         }
@@ -895,10 +971,8 @@ final class Renderer: NSObject, MTKViewDelegate {
             }
         }
         self.waterInstanceBuffers = (0..<Renderer.inFlightBuffers).map { _ in device.makeBuffer(length: MemoryLayout<Instance>.stride * Renderer.cellCount)! }
-        self.shadowInstanceBuffers = (0..<Renderer.inFlightBuffers).map { _ in
-            device.makeBuffer(length: MemoryLayout<Instance>.stride * (Renderer.maxUnitCount + Renderer.maxBuildingCount + Renderer.maxResourceCount))!
-        }
         self.mapObstacleInstanceBuffers = (0..<Renderer.inFlightBuffers).map { _ in device.makeBuffer(length: MemoryLayout<Instance>.stride * Renderer.cellCount)! }
+        self.grassInstanceBuffer = device.makeBuffer(length: MemoryLayout<GrassInstance>.stride * Renderer.cellCount, options: .storageModeShared)!
         self.unitInstanceBuffers = (0..<Renderer.unitTypeCount).map { _ in
             (0..<Renderer.inFlightBuffers).map { _ in device.makeBuffer(length: MemoryLayout<UnitInstance>.stride * Renderer.maxUnitCount)! }
         }
@@ -918,6 +992,7 @@ final class Renderer: NSObject, MTKViewDelegate {
         self.terrainHeights = terrain.heights
         self.terrainWater = terrain.water
         self.terrainObstacles = terrain.obstacles
+        self.terrainVertexHeights = vertexHeights
         self.buildings = buildings
         self.resourceNodes = resources
         self.units = units
@@ -928,9 +1003,7 @@ final class Renderer: NSObject, MTKViewDelegate {
         self.factionPopulationCaps[Renderer.firstEnemyFaction] = aiDifficulty.startingPopulationCap
         super.init()
         waterInstances.reserveCapacity(Renderer.cellCount / 16)
-        shadowInstances.reserveCapacity(Renderer.maxUnitCount + Renderer.maxBuildingCount + 128)
         mapObstacleInstances.reserveCapacity(Renderer.cellCount / 32)
-        terrainTileInstances.reserveCapacity(Renderer.cellCount)
         minimapMarkers.reserveCapacity(resources.count + Renderer.maxBuildingCount + Renderer.maxUnitCount * 2 + 8)
         for i in buildingInstancesByMesh.indices {
             buildingInstancesByMesh[i].reserveCapacity(buildings.count / Renderer.buildingMeshCount + 8)

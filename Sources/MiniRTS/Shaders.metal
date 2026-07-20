@@ -1,7 +1,7 @@
 #include <metal_stdlib>
 using namespace metal;
 struct VertexIn { float4 position; float4 color; float4 normal; };
-struct TexturedVertexIn { float4 position; float4 uv; };
+struct TerrainVertexIn { float4 position; float4 normal; };
 struct BuildingVertexIn {
     float px, py, pz;
     float nx, ny, nz;
@@ -19,21 +19,28 @@ struct Uniforms {
     float4 lightDirection;
     float4 cameraPosition;
     float4 lighting;
+    float4x4 lightViewProjection;
 };
-struct TexturedUniforms { float4x4 viewProjection; float4 offset; float4 atlasRect; float4 tint; };
+struct TerrainUniforms {
+    float4x4 viewProjection;
+    float4x4 lightViewProjection;
+    float4 lightDirection;
+    float4 cameraPosition;
+    float4 parameters;
+};
 struct WaterUniforms { float4x4 viewProjection; float4 cameraPosition; float4 lightDirection; float4 parameters; };
 struct Instance { float4 offset; float4 tint; };
 struct BuildingInstance { float4 offset; float4 tint; float4 construction; };
-struct TexturedInstance { float4 offset; float4 atlasRect; };
 struct UnitInstance { float4 offsetAndHeading; float4 tint; float4 animation; };
 struct UnitUniforms {
     float4x4 viewProjection;
     float4 lightDirection;
     float4 cameraPosition;
     float4 parameters;
+    float4x4 lightViewProjection;
 };
 struct VertexOut { float4 position [[position]]; float4 color; float3 normal; float lit; float3 worldPosition; };
-struct TexturedOut { float4 position [[position]]; float2 uv; float broadLight; };
+struct TerrainOut { float4 position [[position]]; float3 worldPosition; float3 normal; };
 struct TextureOut { float4 position [[position]]; float2 uv; };
 struct BuildingOut {
     float4 position [[position]];
@@ -53,6 +60,28 @@ struct UnitOut {
     float4 tint;
     float teamMask;
 };
+
+float shadowFactor(depth2d<float> shadowMap, float4x4 lightViewProjection, float3 worldPosition, float3 normal) {
+    constexpr sampler shadowSampler(
+        coord::normalized,
+        address::clamp_to_edge,
+        filter::linear,
+        compare_func::less_equal
+    );
+    float4 lightClip = lightViewProjection * float4(worldPosition + normal * 0.10, 1.0);
+    float3 lightNDC = lightClip.xyz / max(lightClip.w, 0.0001);
+    float2 uv = float2(lightNDC.x * 0.5 + 0.5, 0.5 - lightNDC.y * 0.5);
+    if (uv.x <= 0.0 || uv.x >= 1.0 || uv.y <= 0.0 || uv.y >= 1.0 || lightNDC.z >= 1.0) { return 1.0; }
+    float reference = lightNDC.z - 0.0016;
+    float texel = 1.1 / 2048.0;
+    float lit = 0.0;
+    for (int y = -1; y <= 1; ++y) {
+        for (int x = -1; x <= 1; ++x) {
+            lit += shadowMap.sample_compare(shadowSampler, uv + float2(x, y) * texel, reference);
+        }
+    }
+    return lit / 9.0;
+}
 
 vertex VertexOut vertex_main(const device VertexIn *vertices [[buffer(0)]],
                              constant Uniforms &uniforms [[buffer(1)]],
@@ -77,50 +106,210 @@ vertex VertexOut vertex_main(const device VertexIn *vertices [[buffer(0)]],
     return out;
 }
 fragment float4 fragment_main(VertexOut in [[stage_in]],
-                              constant Uniforms &uniforms [[buffer(1)]]) {
+                              constant Uniforms &uniforms [[buffer(1)]],
+                              depth2d<float> shadowMap [[texture(3)]]) {
     if (in.lit < 0.5) { return in.color; }
     float3 normal = normalize(in.normal);
     float3 light = normalize(uniforms.lightDirection.xyz);
     float diffuse = max(dot(normal, light), 0.0);
+    float shadow = shadowFactor(shadowMap, uniforms.lightViewProjection, in.worldPosition, normal);
     float sky = 0.5 + 0.5 * max(normal.y, 0.0);
     float ambientOcclusion = mix(0.68, 1.0, smoothstep(-0.15, 0.75, normal.y));
     float3 ambient = float3(0.34, 0.39, 0.48) * (0.52 + 0.34 * sky) * ambientOcclusion;
-    float3 sunlight = float3(1.12, 0.98, 0.78) * diffuse * 0.72;
+    float3 sunlight = float3(1.12, 0.98, 0.78) * diffuse * 0.72 * shadow;
     float3 viewDirection = normalize(uniforms.cameraPosition.xyz - in.worldPosition);
     float3 halfVector = normalize(light + viewDirection);
-    float specular = pow(max(dot(normal, halfVector), 0.0), 36.0) * 0.12;
+    float specular = pow(max(dot(normal, halfVector), 0.0), 36.0) * 0.12 * shadow;
     return float4(in.color.rgb * (ambient + sunlight) + specular, in.color.a);
 }
 
-vertex TexturedOut textured_vertex(const device TexturedVertexIn *vertices [[buffer(0)]],
-                                   constant TexturedUniforms &uniforms [[buffer(1)]],
-                                   const device TexturedInstance *instances [[buffer(2)]],
-                                   uint instanceID [[instance_id]],
-                                   uint id [[vertex_id]]) {
-    TexturedOut out;
-    TexturedInstance instance = instances[instanceID];
-    float4 worldPosition = vertices[id].position + uniforms.offset + instance.offset;
-    worldPosition.w = 1.0;
-    out.position = uniforms.viewProjection * worldPosition;
-    out.uv = instance.atlasRect.xy + vertices[id].uv.xy * instance.atlasRect.zw;
-    out.broadLight = 0.91 + 0.07 * sin(worldPosition.x * 0.045 + worldPosition.z * 0.032);
+vertex TerrainOut terrain_vertex(const device TerrainVertexIn *vertices [[buffer(0)]],
+                                 constant TerrainUniforms &uniforms [[buffer(1)]],
+                                 uint id [[vertex_id]]) {
+    TerrainOut out;
+    float4 world = float4(vertices[id].position.xyz, 1.0);
+    out.position = uniforms.viewProjection * world;
+    out.worldPosition = world.xyz;
+    out.normal = vertices[id].normal.xyz;
     return out;
 }
 
-fragment float4 textured_fragment(TexturedOut in [[stage_in]],
-                                  constant TexturedUniforms &uniforms [[buffer(1)]],
-                                  texture2d<float> colorTexture [[texture(0)]]) {
-    constexpr sampler textureSampler(
+float terrainHashNoise(float2 p) {
+    return fract(sin(dot(p, float2(127.1, 311.7))) * 43758.5453);
+}
+
+float terrainValueNoise(float2 p) {
+    float2 cell = floor(p);
+    float2 f = fract(p);
+    f = f * f * (3.0 - 2.0 * f);
+    float a = terrainHashNoise(cell);
+    float b = terrainHashNoise(cell + float2(1, 0));
+    float c = terrainHashNoise(cell + float2(0, 1));
+    float d = terrainHashNoise(cell + float2(1, 1));
+    return mix(mix(a, b, f.x), mix(c, d, f.x), f.y);
+}
+
+fragment float4 terrain_fragment(TerrainOut in [[stage_in]],
+                                 constant TerrainUniforms &uniforms [[buffer(1)]],
+                                 const device uchar *materials [[buffer(2)]],
+                                 texture2d_array<float> terrainLayers [[texture(0)]],
+                                 depth2d<float> shadowMap [[texture(3)]]) {
+    constexpr sampler layerSampler(
         coord::normalized,
-        address::clamp_to_edge,
+        address::repeat,
         filter::linear,
         mip_filter::linear,
-        lod_clamp(0.0, 2.0)
+        max_anisotropy(4)
     );
-    float2 atlasUV = uniforms.atlasRect.xy + in.uv * uniforms.atlasRect.zw;
-    float4 color = colorTexture.sample(textureSampler, atlasUV) * uniforms.tint;
-    color.rgb *= in.broadLight * float3(1.04, 1.0, 0.92);
-    return color;
+    constexpr int gridSize = 192;
+    float cellSize = uniforms.parameters.z;
+    float terrainHalf = uniforms.parameters.w;
+
+    float2 cellPos = (in.worldPosition.xz + terrainHalf) / cellSize - 0.5;
+    int2 base = int2(floor(cellPos));
+    float2 blend = fract(cellPos);
+    blend = blend * blend * (3.0 - 2.0 * blend);
+    int x0 = clamp(base.x, 0, gridSize - 1);
+    int z0 = clamp(base.y, 0, gridSize - 1);
+    int x1 = clamp(base.x + 1, 0, gridSize - 1);
+    int z1 = clamp(base.y + 1, 0, gridSize - 1);
+    uint m00 = materials[z0 * gridSize + x0];
+    uint m10 = materials[z0 * gridSize + x1];
+    uint m01 = materials[z1 * gridSize + x0];
+    uint m11 = materials[z1 * gridSize + x1];
+
+    float2 baseUV = in.worldPosition.xz * 0.42;
+    float2 noiseA = float2(
+        terrainValueNoise(in.worldPosition.xz * 0.47 + 0.3),
+        terrainValueNoise(in.worldPosition.xz * 0.53 + 0.7)
+    ) * 0.16;
+    float2 noiseB = float2(
+        terrainValueNoise(in.worldPosition.xz * 0.39 + 1.4),
+        terrainValueNoise(in.worldPosition.xz * 0.61 + 2.1)
+    ) * 0.12;
+
+    float3 albedo;
+    float4 weights = float4(
+        (1.0 - blend.x) * (1.0 - blend.y),
+        blend.x * (1.0 - blend.y),
+        (1.0 - blend.x) * blend.y,
+        blend.x * blend.y
+    );
+    albedo  = terrainLayers.sample(layerSampler, baseUV + noiseA * 0.7, m00).rgb * weights.x;
+    albedo += terrainLayers.sample(layerSampler, baseUV + noiseA * 0.9 + 0.15, m10).rgb * weights.y;
+    albedo += terrainLayers.sample(layerSampler, baseUV + noiseB * 0.8 + 0.30, m01).rgb * weights.z;
+    albedo += terrainLayers.sample(layerSampler, baseUV + noiseB * 1.0 + 0.45, m11).rgb * weights.w;
+
+    float3 normal = normalize(in.normal);
+    float detail = terrainValueNoise(in.worldPosition.xz * 2.1) * 0.28
+                 + terrainValueNoise(in.worldPosition.xz * 4.3 + 0.5) * 0.16
+                 + terrainValueNoise(in.worldPosition.xz * 8.7 + 1.7) * 0.08;
+    float3 detailNormal = float3(
+        terrainValueNoise(in.worldPosition.xz * 5.1 + detail) - terrainValueNoise(in.worldPosition.xz * 5.1 + detail + 0.02),
+        1.0,
+        terrainValueNoise(in.worldPosition.xz * 5.1 + detail + 0.04) - terrainValueNoise(in.worldPosition.xz * 5.1 + detail + 0.06)
+    ) * 0.22;
+
+    float3 perturbedNormal = normalize(normal + detailNormal);
+    float rockBlend = smoothstep(0.88, 0.60, perturbedNormal.y);
+    if (rockBlend > 0.004) {
+        float3 rock = terrainLayers.sample(layerSampler, baseUV * 1.35 + noiseA, 4u).rgb;
+        albedo = mix(albedo, rock, rockBlend);
+    }
+    float macro = terrainValueNoise(in.worldPosition.xz * 0.031) * 0.64
+                + terrainValueNoise(in.worldPosition.xz * 0.063) * 0.44
+                + terrainValueNoise(in.worldPosition.xz * 0.017) * 0.35;
+    albedo *= 0.88 + macro * 0.24;
+    float wet = smoothstep(0.04, -0.18, in.worldPosition.y);
+    albedo = mix(albedo, albedo * float3(0.50, 0.55, 0.62), wet * 0.58);
+
+    float3 light = normalize(uniforms.lightDirection.xyz);
+    float diffuse = max(dot(perturbedNormal, light), 0.0);
+    float shadow = shadowFactor(shadowMap, uniforms.lightViewProjection, in.worldPosition, normal);
+    float sky = 0.5 + 0.5 * max(perturbedNormal.y, 0.0);
+    float3 ambient = float3(0.34, 0.39, 0.48) * (0.55 + 0.34 * sky);
+    float3 sunlight = float3(1.12, 0.98, 0.78) * (diffuse * 0.80 * shadow);
+    float3 viewDirection = normalize(uniforms.cameraPosition.xyz - in.worldPosition);
+    float3 halfVector = normalize(light + viewDirection);
+    float specular = pow(max(dot(perturbedNormal, halfVector), 0.0), 34.0) * (0.04 + wet * 0.24) * diffuse * shadow;
+    float3 lit = albedo * (ambient + sunlight) + specular;
+    float fogDistance = length(in.worldPosition - uniforms.cameraPosition.xyz);
+    float fogFactor = 1.0 - exp(-fogDistance * 0.0017);
+    float heightFog = smoothstep(18, 60, in.worldPosition.y) * 0.28;
+    fogFactor = clamp(fogFactor + heightFog, 0.0, 1.0);
+    float3 fogColor = float3(0.42, 0.48, 0.62);
+    lit = mix(lit, fogColor, fogFactor);
+    float3 display = pow(max(lit, float3(0.0)), float3(1.0 / 2.2));
+    return float4(display, 1.0);
+}
+
+struct SkyIn { float4 position [[attribute(0)]]; };
+struct SkyOut { float4 position [[position]]; float3 worldDirection; };
+
+vertex SkyOut sky_vertex(SkyIn vert [[stage_in]],
+                         constant Uniforms &uniforms [[buffer(1)]]) {
+    SkyOut out;
+    float4 world = float4(vert.position.xyz + uniforms.cameraPosition.xyz, 1.0);
+    out.position = uniforms.viewProjection * world;
+    out.worldDirection = normalize(vert.position.xyz);
+    return out;
+}
+
+fragment float4 sky_fragment(SkyOut in [[stage_in]]) {
+    float horizon = max(in.worldDirection.y, 0.0);
+    float sunGlow = pow(max(in.worldDirection.y + 0.12, 0.0), 18.0);
+    float3 skyTop = float3(0.22, 0.42, 0.74);
+    float3 skyHorizon = float3(0.58, 0.72, 0.92);
+    float3 skyLow = float3(0.28, 0.55, 0.78);
+    float3 skyColor = mix(skyHorizon, skyTop, smoothstep(0.0, 0.55, horizon));
+    skyColor = mix(skyLow, skyColor, smoothstep(0.0, 0.12, horizon));
+    skyColor += float3(1.0, 0.86, 0.55) * sunGlow * 0.22;
+    return float4(skyColor, 1.0);
+}
+
+struct GrassInstance { float4 offsetAndRotation; float4 scaleAndColor; };
+
+vertex VertexOut grass_vertex(const device VertexIn *vertices [[buffer(0)]],
+                              constant Uniforms &uniforms [[buffer(1)]],
+                              const device GrassInstance *instances [[buffer(2)]],
+                              uint instanceID [[instance_id]],
+                              uint id [[vertex_id]]) {
+    GrassInstance instance = instances[instanceID];
+    float3 local = vertices[id].position.xyz;
+    float cosineH = cos(instance.offsetAndRotation.w);
+    float sineH = sin(instance.offsetAndRotation.w);
+    float3 scaled = local * instance.scaleAndColor.xyz;
+    float3 worldPosition = float3(
+        scaled.x * cosineH - scaled.z * sineH,
+        scaled.y,
+        scaled.x * sineH + scaled.z * cosineH
+    ) + instance.offsetAndRotation.xyz;
+    float4 world = float4(worldPosition, 1.0);
+    VertexOut out;
+    out.position = uniforms.viewProjection * world;
+    out.color = float4(instance.scaleAndColor.w, instance.scaleAndColor.w, instance.scaleAndColor.w, 1);
+    out.normal = float3(0, 1, 0);
+    out.lit = 1;
+    out.worldPosition = worldPosition;
+    return out;
+}
+
+fragment float4 grass_fragment(VertexOut in [[stage_in]],
+                               constant Uniforms &uniforms [[buffer(1)]],
+                               depth2d<float> shadowMap [[texture(3)]]) {
+    float3 normal = normalize(in.normal);
+    float3 light = normalize(uniforms.lightDirection.xyz);
+    float diffuse = max(dot(normal, light), 0.0);
+    float shadow = shadowFactor(shadowMap, uniforms.lightViewProjection, in.worldPosition, normal);
+    float3 ambient = float3(0.18, 0.28, 0.12) * 0.55;
+    float3 sunlight = float3(1.12, 0.98, 0.78) * diffuse * 0.62 * shadow;
+    float3 grassColor = float3(0.22, 0.48, 0.18) * in.color.r;
+    float fogDistance = length(in.worldPosition - uniforms.cameraPosition.xyz);
+    float fogFactor = 1.0 - exp(-fogDistance * 0.0015);
+    float3 fogColor = float3(0.42, 0.48, 0.62);
+    float3 lit = mix(grassColor * (ambient + sunlight), fogColor, fogFactor);
+    float3 display = pow(max(lit, float3(0.0)), float3(1.0 / 2.2));
+    return float4(display, 1.0);
 }
 
 vertex BuildingOut building_vertex(const device BuildingVertexIn *vertices [[buffer(0)]],
@@ -182,7 +371,8 @@ fragment float4 building_fragment(BuildingOut in [[stage_in]],
                                   constant Uniforms &uniforms [[buffer(1)]],
                                   texture2d<float> materials [[texture(0)]],
                                   texture2d<float> normalMap [[texture(1)]],
-                                  texture2d<float> ormMap [[texture(2)]]) {
+                                  texture2d<float> ormMap [[texture(2)]],
+                                  depth2d<float> shadowMap [[texture(3)]]) {
     if (in.localHeight > in.revealHeight + 0.0005) { discard_fragment(); }
     constexpr sampler s(
         coord::normalized,
@@ -216,13 +406,14 @@ fragment float4 building_fragment(BuildingOut in [[stage_in]],
     float revealEdge = (1.0 - smoothstep(0.0, 0.085, in.revealHeight - in.localHeight)) * unfinished;
     albedo = mix(albedo, float3(0.96, 0.63, 0.22), revealEdge * 0.55);
     float sky = 0.5 + 0.5 * max(normal.y, 0.0);
+    float shadow = shadowFactor(shadowMap, uniforms.lightViewProjection, in.worldPosition, surfaceNormal);
     float3 ambientLight = float3(0.34, 0.39, 0.48) * (0.52 + 0.34 * sky);
     float3 sunlight = float3(1.12, 0.98, 0.78);
     float3 dielectricSpecular = float3(0.04);
     float3 specularColor = mix(dielectricSpecular, albedo, metallic);
     float3 ambient = albedo * ambientLight * ambientOcclusion;
-    float3 diffuse = albedo * (1.0 - metallic) * sunlight * diffuseAmount * 0.72;
-    float3 specular = specularColor * sunlight * specularAmount * diffuseAmount * mix(0.34, 0.08, roughness);
+    float3 diffuse = albedo * (1.0 - metallic) * sunlight * diffuseAmount * 0.72 * shadow;
+    float3 specular = specularColor * sunlight * specularAmount * diffuseAmount * mix(0.34, 0.08, roughness) * shadow;
     float3 litColor = ambient + diffuse + specular;
     float3 displayColor = pow(max(litColor, float3(0.0)), float3(1.0 / 2.2));
     return float4(displayColor, material.a * in.tint.a);
@@ -275,7 +466,8 @@ fragment float4 unit_fragment(UnitOut in [[stage_in]],
                               constant UnitUniforms &uniforms [[buffer(1)]],
                               texture2d<float> baseColorAtlas [[texture(0)]],
                               texture2d<float> normalAtlas [[texture(1)]],
-                              texture2d<float> ormAtlas [[texture(2)]]) {
+                              texture2d<float> ormAtlas [[texture(2)]],
+                              depth2d<float> shadowMap [[texture(3)]]) {
     constexpr sampler s(
         coord::normalized,
         address::clamp_to_edge,
@@ -308,43 +500,17 @@ fragment float4 unit_fragment(UnitOut in [[stage_in]],
     float3 albedo = mix(material.rgb, teamColor, saturate(in.teamMask));
 
     float sky = 0.5 + 0.5 * max(normal.y, 0.0);
+    float shadow = shadowFactor(shadowMap, uniforms.lightViewProjection, in.worldPosition, surfaceNormal);
     float3 ambientLight = float3(0.34, 0.39, 0.48) * (0.52 + 0.34 * sky);
     float3 sunlight = float3(1.12, 0.98, 0.78);
     float3 dielectricSpecular = float3(0.04);
     float3 specularColor = mix(dielectricSpecular, albedo, metallic);
     float3 ambient = albedo * ambientLight * ambientOcclusion;
-    float3 diffuse = albedo * (1.0 - metallic) * sunlight * diffuseAmount * 0.72;
-    float3 specular = specularColor * sunlight * specularAmount * diffuseAmount * mix(0.34, 0.08, roughness);
+    float3 diffuse = albedo * (1.0 - metallic) * sunlight * diffuseAmount * 0.72 * shadow;
+    float3 specular = specularColor * sunlight * specularAmount * diffuseAmount * mix(0.34, 0.08, roughness) * shadow;
     float3 litColor = ambient + diffuse + specular;
     float3 displayColor = pow(max(litColor, float3(0.0)), float3(1.0 / 2.2));
     return float4(displayColor, material.a * in.tint.a);
-}
-
-struct ShadowOut { float4 position [[position]]; float alpha; };
-
-vertex ShadowOut shadow_vertex(const device VertexIn *vertices [[buffer(0)]],
-                               constant Uniforms &uniforms [[buffer(1)]],
-                               const device Instance *instances [[buffer(2)]],
-                               uint instanceID [[instance_id]],
-                               uint id [[vertex_id]]) {
-    Instance instance = instances[instanceID];
-    float2 axis = normalize(float2(0.72, 0.54));
-    float2 perpendicular = float2(-axis.y, axis.x);
-    float2 local = vertices[id].position.xz;
-    float2 projected = axis * local.x * instance.offset.w * 1.35
-                     + perpendicular * local.y * instance.offset.w * 0.68;
-    float4 worldPosition = float4(instance.offset.x + projected.x,
-                                  instance.offset.y,
-                                  instance.offset.z + projected.y,
-                                  1.0);
-    ShadowOut out;
-    out.position = uniforms.viewProjection * worldPosition;
-    out.alpha = vertices[id].color.a * instance.tint.a;
-    return out;
-}
-
-fragment float4 shadow_fragment(ShadowOut in [[stage_in]]) {
-    return float4(0.018, 0.015, 0.012, in.alpha);
 }
 
 struct WaterOut {
@@ -379,23 +545,32 @@ vertex WaterOut water_vertex(const device VertexIn *vertices [[buffer(0)]],
 }
 
 fragment float4 water_fragment(WaterOut in [[stage_in]],
-                               constant WaterUniforms &uniforms [[buffer(1)]]) {
+                               constant WaterUniforms &uniforms [[buffer(1)]],
+                               texture2d<float> reflectTex [[texture(0)]]) {
+    constexpr sampler reflectSampler(
+        coord::normalized,
+        address::clamp_to_edge,
+        filter::linear
+    );
     float3 normal = normalize(in.normal);
     float3 viewDirection = normalize(uniforms.cameraPosition.xyz - in.worldPosition);
     float3 lightDirection = normalize(uniforms.lightDirection.xyz);
     float fresnel = 0.08 + 0.92 * pow(1.0 - max(dot(normal, viewDirection), 0.0), 4.0);
     float3 deepWater = float3(0.025, 0.20, 0.27);
     float3 shallowWater = float3(0.08, 0.43, 0.55);
-    float3 skyReflection = float3(0.48, 0.68, 0.84);
     float depth = clamp(in.depth, 0.0, 1.0);
     float3 waterColor = mix(shallowWater, deepWater, clamp(depth * 0.82 + in.crest * 2.5, 0.0, 1.0));
-    waterColor = mix(waterColor, skyReflection, fresnel * 0.62);
+    float4 clip = uniforms.viewProjection * float4(in.worldPosition + viewDirection * 0.12, 1.0);
+    float2 screenUV = float2(clip.x / clip.w * 0.5 + 0.5, 0.5 - clip.y / clip.w * 0.5);
+    float3 reflectionColor = reflectTex.sample(reflectSampler, screenUV).rgb;
+    waterColor = mix(waterColor, reflectionColor, fresnel * 0.58);
     float3 halfVector = normalize(lightDirection + viewDirection);
     float specular = pow(max(dot(normal, halfVector), 0.0), 128.0) * 1.35;
     float glint = pow(max(dot(normal, halfVector), 0.0), 28.0) * 0.12;
     float foam = smoothstep(0.016, 0.028, in.crest) * mix(0.24, 0.08, depth);
     waterColor += float3(1.0, 0.88, 0.66) * specular + glint + foam;
-    return float4(waterColor, 0.90);
+    float alpha = mix(0.58, 0.92, depth) + foam * 0.5;
+    return float4(waterColor, clamp(alpha, 0.0, 0.96));
 }
 
 struct MinimapMarker {
